@@ -59,12 +59,26 @@ fi
 
 VERSION="$(node -p "require('./package.json').version")"
 echo "== publish v$VERSION to the repebble store =="
+
+# Store listings need screenshots (required for new apps, refreshed for
+# updates). Use store/screenshots/*.png when present; they must carry
+# the platform prefix (e.g. emery_main.png).
+SHOT_ARGS=""
+if ls store/screenshots/*.png >/dev/null 2>&1; then
+  SHOT_ARGS="--screenshots"
+  for f in store/screenshots/*.png; do
+    SHOT_ARGS="$SHOT_ARGS $f"
+  done
+fi
+
+# shellcheck disable=SC2086
 "$PEBBLE" publish \
   --pbw build/jigger.pbw \
   --version "$VERSION" \
   --name "Jigger" \
   --description "Cocktail recipes on your wrist. Import recipes from your phone; they are stored locally on the watch." \
   --release-notes "$NOTES" \
+  $SHOT_ARGS \
   --is-published \
   --no-gif-all-platforms \
   --non-interactive
