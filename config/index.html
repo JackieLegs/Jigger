@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jigger — Recipe Studio</title>
+<style>
+  :root {
+    --bg: #17181c;
+    --card: #212329;
+    --card-2: #2a2d35;
+    --text: #f2f3f5;
+    --muted: #9aa0ab;
+    --accent: #e8a33d;
+    --accent-dark: #b57a24;
+    --danger: #e05c5c;
+    --ok: #5cb87a;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    padding: 0 16px calc(24px + env(safe-area-inset-bottom));
+    max-width: 640px;
+    margin: 0 auto;
+  }
+  header { padding: 20px 0 8px; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: .3px; }
+  h1 .glass { margin-right: 8px; }
+  .sub { color: var(--muted); margin: 6px 0 0; font-size: 14px; }
+  h2 { font-size: 17px; margin: 22px 0 10px; }
+  section { background: var(--card); border-radius: var(--radius); padding: 14px; margin-top: 14px; }
+  label { display: block; margin: 12px 0 4px; color: var(--muted); font-size: 14px; }
+  input[type="text"], textarea {
+    width: 100%; background: var(--card-2); color: var(--text);
+    border: 1px solid #3a3e48; border-radius: 8px;
+    padding: 10px 12px; font: inherit; font-size: 15px;
+  }
+  textarea { resize: vertical; }
+  input:focus, textarea:focus { outline: 2px solid var(--accent-dark); border-color: var(--accent-dark); }
+  button {
+    background: var(--card-2); color: var(--text); border: 1px solid #3a3e48;
+    border-radius: 8px; padding: 10px 14px; font: inherit; font-size: 15px;
+    min-height: 44px; cursor: pointer;
+  }
+  button:active { transform: scale(.98); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #201503; font-weight: 600; }
+  button.big { width: 100%; font-size: 17px; padding: 14px; }
+  button.small { min-height: 36px; padding: 6px 10px; font-size: 13px; }
+  button.danger { color: var(--danger); border-color: #5a3a3a; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .row button { flex: 1 1 auto; }
+  ul#recipe-list { list-style: none; margin: 0; padding: 0; }
+  ul#recipe-list li {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--card-2); border-radius: 8px;
+    padding: 8px 10px; margin-bottom: 8px;
+  }
+  ul#recipe-list .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ul#recipe-list .meta { color: var(--muted); font-size: 12px; }
+  .note { color: var(--muted); font-size: 13px; }
+  .errors {
+    background: #3a2323; border: 1px solid #6e3a3a; color: #f2b8b8;
+    border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 10px;
+    white-space: pre-wrap;
+  }
+  .ok-banner {
+    background: #23372a; border: 1px solid #3a6e4a; color: #b8e6c5;
+    border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 10px;
+  }
+  pre#export-out {
+    background: var(--card-2); border-radius: 8px; padding: 10px;
+    font-size: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    max-height: 220px; overflow-y: auto;
+  }
+  footer { margin-top: 18px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="glass">🍸</span>Jigger</h1>
+  <p class="sub">Recipe studio — build your cocktail pack, then save it to your watch.</p>
+</header>
+
+<main>
+  <section>
+    <h2>Your recipes (<span id="recipe-count">0</span>)</h2>
+    <ul id="recipe-list"></ul>
+    <p id="empty-note" class="note">No recipes yet. Add one below, load the starter
+      library, or paste a JSON pack.</p>
+    <div class="row">
+      <button id="btn-add">+ Add recipe</button>
+      <button id="btn-starter">Load starter library</button>
+    </div>
+  </section>
+
+  <section id="editor" hidden>
+    <h2 id="editor-title">Add recipe</h2>
+    <label for="ed-name">Name</label>
+    <input id="ed-name" type="text" placeholder="Old Fashioned" autocomplete="off">
+    <label for="ed-ingredients">Ingredients — one per line</label>
+    <textarea id="ed-ingredients" rows="5" placeholder="2 oz bourbon&#10;1 sugar cube&#10;2 dashes Angostura bitters"></textarea>
+    <label for="ed-steps">Instructions — one step per line</label>
+    <textarea id="ed-steps" rows="5" placeholder="Muddle the sugar with the bitters.&#10;Add ice and stir."></textarea>
+    <div id="editor-errors" class="errors" hidden></div>
+    <div class="row">
+      <button id="btn-save-recipe" class="primary">Save recipe</button>
+      <button id="btn-cancel-edit">Cancel</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Import / export JSON</h2>
+    <label for="import-text">Paste a pack</label>
+    <textarea id="import-text" rows="4"
+      placeholder='{"recipes":[{"name":"Negroni","ingredients":["1 oz gin"],"steps":["Stir..."]}]}  — or a plain array of recipes'></textarea>
+    <div class="row">
+      <button id="btn-import-replace">Replace list</button>
+      <button id="btn-import-append">Add to list</button>
+      <button id="btn-export">Export JSON</button>
+    </div>
+    <div id="import-errors" class="errors" hidden></div>
+    <pre id="export-out" hidden></pre>
+  </section>
+</main>
+
+<footer>
+  <div id="save-errors" class="errors" hidden></div>
+  <div id="save-ok" class="ok-banner" hidden></div>
+  <button id="btn-save" class="primary big">Save &amp; sync to watch</button>
+  <p class="note">Saving replaces the recipes currently stored on your watch.
+    Open this page from the Pebble app (gear icon next to Jigger) so the save
+    reaches your watch. Your work here is also kept in this browser between
+    sessions.</p>
+</footer>
+
+<!-- Shared validation/serialization: the same module the phone uses. -->
+<script src="../src/pkjs/pack.js"></script>
+<script>
+'use strict';
+(function () {
+  var P = window.JiggerPack;
+  var STUDIO_KEY = '***';
+
+  var state = { recipes: [], editing: -1 };
+
+  var $ = function (id) { return document.getElementById(id); };
+  var listEl = $('recipe-list'), countEl = $('recipe-count'), emptyEl = $('empty-note');
+  var editorEl = $('editor'), editorTitle = $('editor-title'), editorErrors = $('editor-errors');
+  var nameEl = $('ed-name'), ingEl = $('ed-ingredients'), stepsEl = $('ed-steps');
+  var importErrors = $('import-errors'), exportOut = $('export-out'), importText = $('import-text');
+  var saveErrors = $('save-errors'), saveOk = $('save-ok');
+
+  /* ---------- persistence (this browser only) ---------- */
+
+  function loadStudio() {
+    try {
+      var raw = localStorage.getItem(STUDIO_KEY);
+      if (!raw) return;
+      var parsed = P.normalizePack(JSON.parse(raw));
+      if (parsed.ok) state.recipes = parsed.recipes;
+    } catch (e) { /* start fresh */ }
+  }
+
+  function persistStudio() {
+    try {
+      localStorage.setItem(STUDIO_KEY, JSON.stringify({ version: 1, recipes: state.recipes }));
+    } catch (e) { /* private mode etc. — not fatal */ }
+  }
+
+  /* ---------- rendering ---------- */
+
+  function render() {
+    countEl.textContent = String(state.recipes.length);
+    emptyEl.hidden = state.recipes.length > 0;
+    listEl.innerHTML = '';
+    state.recipes.forEach(function (r, i) {
+      var li = document.createElement('li');
+
+      var name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = r.name;
+      var meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = r.ingredients.length + ' ing · ' + r.steps.length + ' steps';
+      var textWrap = document.createElement('div');
+      textWrap.style.flex = '1';
+      textWrap.style.minWidth = '0';
+      textWrap.appendChild(name);
+      textWrap.appendChild(meta);
+
+      function mkBtn(label, cls, fn, title) {
+        var b = document.createElement('button');
+        b.textContent = label;
+        b.className = 'small' + (cls ? ' ' + cls : '');
+        b.title = title || '';
+        b.addEventListener('click', fn);
+        return b;
+      }
+
+      li.appendChild(textWrap);
+      li.appendChild(mkBtn('↑', '', function () { move(i, -1); }, 'Move up'));
+      li.appendChild(mkBtn('↓', '', function () { move(i, 1); }, 'Move down'));
+      li.appendChild(mkBtn('Edit', '', function () { openEditor(i); }, 'Edit recipe'));
+      li.appendChild(mkBtn('✕', 'danger', function () { removeRecipe(i); }, 'Delete recipe'));
+      listEl.appendChild(li);
+    });
+  }
+
+  function move(i, d) {
+    var j = i + d;
+    if (j < 0 || j >= state.recipes.length) return;
+    var t = state.recipes[i];
+    state.recipes[i] = state.recipes[j];
+    state.recipes[j] = t;
+    changed();
+  }
+
+  function removeRecipe(i) {
+    state.recipes.splice(i, 1);
+    if (state.editing === i) closeEditor();
+    changed();
+  }
+
+  function changed() {
+    persistStudio();
+    render();
+  }
+
+  /* ---------- editor ---------- */
+
+  function linesFrom(textarea) {
+    return textarea.value.split('\n')
+      .map(function (l) { return l.trim(); })
+      .filter(function (l) { return l.length > 0; });
+  }
+
+  function openEditor(index) {
+    state.editing = index;
+    editorErrors.hidden = true;
+    if (index >= 0) {
+      var r = state.recipes[index];
+      editorTitle.textContent = 'Edit recipe';
+      nameEl.value = r.name;
+      ingEl.value = r.ingredients.join('\n');
+      stepsEl.value = r.steps.join('\n');
+    } else {
+      editorTitle.textContent = 'Add recipe';
+      nameEl.value = '';
+      ingEl.value = '';
+      stepsEl.value = '';
+    }
+    editorEl.hidden = false;
+    editorEl.scrollIntoView({ block: 'nearest' });
+    nameEl.focus();
+  }
+
+  function closeEditor() {
+    state.editing = -1;
+    editorEl.hidden = true;
+  }
+
+  function saveRecipeFromEditor() {
+    var candidate = {
+      name: nameEl.value,
+      ingredients: linesFrom(ingEl),
+      steps: linesFrom(stepsEl)
+    };
+    var result = P.normalizeRecipe(candidate, 0);
+    if (!result.ok) {
+      editorErrors.textContent = result.errors.join('\n');
+      editorErrors.hidden = false;
+      return;
+    }
+    if (state.editing >= 0) {
+      state.recipes[state.editing] = result.recipe;
+    } else {
+      state.recipes.push(result.recipe);
+    }
+    closeEditor();
+    changed();
+  }
+
+  /* ---------- starter library ---------- */
+
+  function loadStarter() {
+    fetch('recipes.json', { cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        var recipes = Array.isArray(data) ? data : data.recipes;
+        var parsed = P.normalizePack(recipes);
+        if (!parsed.ok) {
+          importErrors.textContent = 'Starter library invalid: ' + parsed.errors.join('; ');
+          importErrors.hidden = false;
+          return;
+        }
+        var added = 0;
+        parsed.recipes.forEach(function (r) {
+          var dupe = state.recipes.some(function (x) {
+            return x.name.toLowerCase() === r.name.toLowerCase();
+          });
+          if (!dupe) { state.recipes.push(r); added++; }
+        });
+        importErrors.textContent = '';
+        importErrors.hidden = true;
+        saveOk.textContent = added > 0
+          ? 'Added ' + added + ' starter recipes.'
+          : 'Starter recipes already in your list.';
+        saveOk.hidden = false;
+        setTimeout(function () { saveOk.hidden = true; }, 2500);
+        changed();
+      })
+      .catch(function (e) {
+        importErrors.textContent = 'Could not load the starter library: ' + e;
+        importErrors.hidden = false;
+      });
+  }
+
+  /* ---------- import / export ---------- */
+
+  function doImport(replace) {
+    var text = importText.value.trim();
+    if (!text) {
+      importErrors.textContent = 'Paste a JSON pack first.';
+      importErrors.hidden = false;
+      return;
+    }
+    var parsed = P.parseImportText(text);
+    if (!parsed.ok) {
+      importErrors.textContent = parsed.errors.join('\n');
+      importErrors.hidden = false;
+      return;
+    }
+    importErrors.hidden = true;
+    if (replace) {
+      state.recipes = parsed.recipes;
+    } else {
+      parsed.recipes.forEach(function (r) {
+        var dupe = state.recipes.some(function (x) {
+          return x.name.toLowerCase() === r.name.toLowerCase();
+        });
+        if (!dupe) state.recipes.push(r);
+      });
+    }
+    importText.value = '';
+    changed();
+  }
+
+  function doExport() {
+    var parsed = P.normalizePack({ version: 1, recipes: state.recipes });
+    if (!parsed.ok) {
+      importErrors.textContent = parsed.errors.join('\n');
+      importErrors.hidden = false;
+      exportOut.hidden = true;
+      return;
+    }
+    importErrors.hidden = true;
+    var json = JSON.stringify({ version: 1, recipes: parsed.recipes }, null, 2);
+    exportOut.textContent = json;
+    exportOut.hidden = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(json).then(function () {
+        saveOk.textContent = 'JSON copied to clipboard.';
+        saveOk.hidden = false;
+        setTimeout(function () { saveOk.hidden = true; }, 2500);
+      }).catch(function () { /* selection fallback below */ });
+    }
+    /* Select the text so a long-press "Copy" works everywhere. */
+    try {
+      var range = document.createRange();
+      range.selectNodeContents(exportOut);
+      var sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (e) { /* non-fatal */ }
+  }
+
+  /* ---------- save & close (documented Pebble close protocol) ---------- */
+
+  function getQueryParam(name, dflt) {
+    var query = location.search.substring(1);
+    var vars = query.split('&');
+    for (var i = 0; i < vars.length; i++) {
+      var pair = vars[i].split('=');
+      if (decodeURIComponent(pair[0]) === name) {
+        return decodeURIComponent(pair[1] || '');
+      }
+    }
+    return dflt;
+  }
+
+  function saveAndClose() {
+    saveErrors.hidden = true;
+    saveOk.hidden = true;
+    var parsed = P.normalizePack({ version: 1, recipes: state.recipes });
+    if (!parsed.ok) {
+      saveErrors.textContent = 'Fix these before saving:\n' + parsed.errors.join('\n');
+      saveErrors.hidden = false;
+      return;
+    }
+    persistStudio();
+    var payload = JSON.stringify({ version: 1, recipes: parsed.recipes });
+    var returnTo = getQueryParam('return_to', 'pebblejs://close#');
+    document.location = returnTo + encodeURIComponent(payload);
+  }
+
+  /* ---------- wire up ---------- */
+
+  $('btn-add').addEventListener('click', function () { openEditor(-1); });
+  $('btn-starter').addEventListener('click', loadStarter);
+  $('btn-save-recipe').addEventListener('click', saveRecipeFromEditor);
+  $('btn-cancel-edit').addEventListener('click', closeEditor);
+  $('btn-import-replace').addEventListener('click', function () { doImport(true); });
+  $('btn-import-append').addEventListener('click', function () { doImport(false); });
+  $('btn-export').addEventListener('click', doExport);
+  $('btn-save').addEventListener('click', saveAndClose);
+
+  loadStudio();
+  render();
+})();
+</script>
+</body>
+</html>

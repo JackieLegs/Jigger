@@ -1,0 +1,36 @@
+{
+    "displayName": "Jigger",
+    "uuid": "c4d25797-1657-4bdf-ba43-a08a28de0bcd",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+        "emery"
+    ],
+    "watchapp": {
+        "watchface": false
+    },
+    "messageKeys": {
+        "RequestRecipes": 10000,
+        "PackIndex": 10001,
+        "PackData": 10002,
+        "PackEnd": 10003
+    },
+    "capabilities": [
+        "configurable"
+    ],
+    "resources": {
+        "media": []
+    },
+    "name": "jigger",
+    "shortName": "Jigger",
+    "longName": "Jigger",
+    "versionLabel": "1.0.0",
+    "companyName": "JackieLegs",
+    "manifestVersion": 2,
+    "appKeys": {
+        "RequestRecipes": 10000,
+        "PackIndex": 10001,
+        "PackData": 10002,
+        "PackEnd": 10003
+    }
+}
