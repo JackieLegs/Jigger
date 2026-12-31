@@ -4,9 +4,9 @@ Cocktail recipes on your wrist — a [Pebble](https://www.pebble.com) watchapp
 for **Pebble Time 2** (`emery`), built on Pebble SDK 4.44.
 
 Jigger keeps a curated set of cocktail recipes **stored locally on the
-watch**. Recipes are imported from your phone: a starter library of 12
-classics ships with the app, and you can add your own through the hosted
-config page ("Recipe Studio").
+watch**. Recipes are imported from your phone: a starter library of 21
+classics across Classics, Long Drinks and Tiki ships with the app, and
+you can add your own through the hosted config page ("Recipe Studio").
 
 ## Features
 

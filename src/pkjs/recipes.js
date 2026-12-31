@@ -149,7 +149,7 @@ module.exports = [
   },
   {
     name: 'Mai Tai',
-    category: 'Long Drinks',
+    category: 'Tiki',
     ingredients: [
       '1 oz aged Jamaican rum',
       '1 oz white rum',
@@ -189,6 +189,148 @@ module.exports = [
       'Stir gin, vermouth and bitters with ice for 30 seconds.',
       'Strain into a chilled martini glass.',
       'Garnish with an olive, or a lemon twist.'
+    ]
+  },
+  {
+    name: 'Martinez',
+    category: 'Classics',
+    ingredients: [
+      '1.5 oz London dry gin',
+      '1 oz sweet vermouth',
+      '0.5 oz maraschino liqueur',
+      '2 dashes orange bitters'
+    ],
+    steps: [
+      'Stir all ingredients with ice for 20 to 30 seconds.',
+      'Strain into a chilled coupe glass.',
+      'Garnish with a lemon twist.'
+    ]
+  },
+  {
+    name: 'Sidecar',
+    category: 'Classics',
+    ingredients: [
+      '1.5 oz cognac',
+      '0.75 oz orange liqueur (triple sec)',
+      '0.75 oz fresh lemon juice',
+      'Sugar rim, optional'
+    ],
+    steps: [
+      'Rub a lemon wedge over the glass and dip the rim in sugar, if using.',
+      'Shake all ingredients with ice for 10 seconds.',
+      'Strain into the glass and serve up.'
+    ]
+  },
+  {
+    name: 'Sazerac',
+    category: 'Classics',
+    ingredients: [
+      '2 oz rye whiskey',
+      '0.25 oz simple syrup',
+      "3 dashes Peychaud's bitters",
+      '1 dash Angostura bitters',
+      'Absinthe, for rinsing the glass'
+    ],
+    steps: [
+      'Chill a glass, then rinse it with absinthe and discard the excess.',
+      'Stir the whiskey, syrup and bitters with ice for 20 seconds.',
+      'Strain into the prepared glass. Garnish with a lemon twist.'
+    ]
+  },
+  {
+    name: 'Aviation',
+    category: 'Classics',
+    ingredients: [
+      '2 oz gin',
+      '0.5 oz maraschino liqueur',
+      '0.5 oz creme de violette',
+      '0.5 oz fresh lemon juice'
+    ],
+    steps: [
+      'Shake all ingredients with ice for 10 seconds.',
+      'Double strain into a chilled coupe glass.',
+      'Garnish with a cherry.'
+    ]
+  },
+  {
+    name: 'Tom Collins',
+    category: 'Long Drinks',
+    ingredients: [
+      '2 oz gin',
+      '0.75 oz fresh lemon juice',
+      '0.5 oz simple syrup',
+      'Soda water',
+      'Lemon slice and cherry, for garnish'
+    ],
+    steps: [
+      'Shake the gin, lemon and syrup with ice, then strain into a highball filled with ice.',
+      'Top with soda water and stir gently.',
+      'Garnish with a lemon slice and cherry.'
+    ]
+  },
+  {
+    name: 'Cuba Libre',
+    category: 'Long Drinks',
+    ingredients: [
+      '2 oz white rum',
+      '4 oz cola',
+      '0.5 oz fresh lime juice',
+      'Lime wedge, for garnish'
+    ],
+    steps: [
+      'Fill a highball with ice and add the rum and lime juice.',
+      'Top with cola and stir gently.',
+      'Garnish with a lime wedge.'
+    ]
+  },
+  {
+    name: 'Aperol Spritz',
+    category: 'Long Drinks',
+    ingredients: [
+      '1 oz Aperol',
+      '1.5 oz prosecco',
+      'Splash of soda water',
+      'Orange slice, for garnish'
+    ],
+    steps: [
+      'Fill a wine glass with ice.',
+      'Add the prosecco, Aperol and a splash of soda.',
+      'Stir gently and garnish with an orange slice.'
+    ]
+  },
+  {
+    name: 'Painkiller',
+    category: 'Tiki',
+    ingredients: [
+      "1.5 oz dark rum (Pusser's preferred)",
+      '4 oz pineapple juice',
+      '1 oz orange juice',
+      '1 oz cream of coconut',
+      'Nutmeg, for garnish'
+    ],
+    steps: [
+      'Shake the rum, pineapple, orange and coconut with ice for 10 seconds.',
+      'Pour into a glass filled with fresh ice.',
+      'Grate nutmeg generously over the top.'
+    ]
+  },
+  {
+    name: 'Zombie',
+    category: 'Tiki',
+    ingredients: [
+      '1 oz dark Jamaican rum',
+      '1 oz white rum',
+      '1 oz 151-proof rum',
+      '1 oz fresh lime juice',
+      '0.5 oz fresh grapefruit juice',
+      '0.5 oz grenadine',
+      '0.5 oz cinnamon syrup',
+      'Absinthe and Angostura, to spritz'
+    ],
+    steps: [
+      'Flash-blend or shake the rums, juices, grenadine and cinnamon syrup with crushed ice.',
+      'Pour into a tall glass and spritz absinthe and Angostura over the top.',
+      'Garnish with mint and serve with a straw - one per sitting.'
     ]
   }
 ];
