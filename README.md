@@ -17,9 +17,12 @@ config page ("Recipe Studio").
 - ⭐ **Favorites**: long-press a recipe (in a folder or search results)
   or long-press SELECT (detail) to favorite it — favorites collect in
   their own folder at the top and sync back to the phone
-- 🔎 **Search at the top**: a pinned search bar shows what you type; an
-  on-screen letter keyboard (A–Z, Space, ⌫) filters by name or category,
-  and results appear only once you have searched
+- 🔎 **QWERTY search**: a pinned search bar with a full on-screen
+  keyboard (slide-to-correct typing, delete repeat, preview bubble)
+  filters by name or category; results appear only once you have
+  searched. BACK acts as backspace and leaves search when empty
+- 🌗 **Dark or light theme**: Settings → Theme; every screen follows
+  the setting and it persists across restarts
 - 📖 Detail view: ingredients and numbered instructions
 - 📥 Import from the phone: bundled starter library + JSON recipe packs
   via a mobile-friendly config page

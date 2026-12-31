@@ -71,6 +71,79 @@
 #define STORAGE_FORMAT_VERSION 1
 #define STORE_CHUNK_SIZE 240u /* < PERSIST_DATA_MAX_LENGTH (256) */
 #define STORE_MAX_CHUNKS ((PACK_MAX_BYTES + STORE_CHUNK_SIZE - 1) / STORE_CHUNK_SIZE)
+#define KEY_THEME_DARK 100u /* theme flag; pack chunk keys use 0..37 */
+
+/* ------------------------------------------------------------------ */
+/* Theme (dark/light)                                                  */
+/*                                                                     */
+/* The user picks a theme in Settings; every screen draws through the  */
+/* th_* helpers below so the setting applies everywhere. Persisted.    */
+/* ------------------------------------------------------------------ */
+
+static bool s_theme_dark;
+
+static void theme_load(void) {
+  s_theme_dark = persist_exists(KEY_THEME_DARK) &&
+                 persist_read_bool(KEY_THEME_DARK);
+}
+
+/* Returns true when the theme actually changed. */
+static bool theme_set(bool dark) {
+  if (s_theme_dark == dark) return false;
+  s_theme_dark = dark;
+  persist_write_bool(KEY_THEME_DARK, dark);
+  return true;
+}
+
+static GColor th_bg(void)     { return s_theme_dark ? GColorBlack : GColorWhite; }
+static GColor th_fg(void)     { return s_theme_dark ? GColorWhite : GColorBlack; }
+static GColor th_dim(void)    { return s_theme_dark ? GColorLightGray : GColorDarkGray; }
+static GColor th_panel(void)  { return s_theme_dark ? GColorDarkGray : GColorLightGray; }
+/* Inverted colors for selection/press: swap fg and bg. */
+static GColor th_sel_bg(void) { return s_theme_dark ? GColorWhite : GColorBlack; }
+static GColor th_sel_fg(void) { return s_theme_dark ? GColorBlack : GColorWhite; }
+
+/* Shared update proc for themed window backgrounds (menus show it
+ * through gaps and overscroll). */
+static void themed_background_update_proc(Layer *layer, GContext *ctx) {
+  graphics_context_set_fill_color(ctx, th_bg());
+  graphics_fill_rect(ctx, layer_get_bounds(layer), 0, GCornerNone);
+}
+
+/* Themed menu row: menu_cell_basic_draw follows the system theme, which
+ * the app cannot control, so rows are drawn here instead. */
+static void draw_menu_row(GContext *ctx, const Layer *cell_layer,
+                          const char *title, const char *subtitle) {
+  GRect r = layer_get_bounds(cell_layer);
+  bool sel = menu_cell_layer_is_highlighted(cell_layer);
+  graphics_context_set_fill_color(ctx, sel ? th_sel_bg() : th_bg());
+  graphics_fill_rect(ctx, r, 0, GCornerNone);
+
+  GColor fg = sel ? th_sel_fg() : th_fg();
+  GFont f_title = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+  bool has_sub = subtitle && subtitle[0];
+  if (has_sub) {
+    graphics_context_set_text_color(ctx, fg);
+    graphics_draw_text(ctx, title, f_title,
+                       GRect(r.origin.x + 8, r.origin.y + 3, r.size.w - 16, 26),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
+    graphics_context_set_text_color(ctx, sel ? th_sel_fg() : th_dim());
+    graphics_draw_text(ctx, subtitle,
+                       fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                       GRect(r.origin.x + 8, r.origin.y + 29, r.size.w - 16,
+                             r.size.h - 31),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
+  } else {
+    graphics_context_set_text_color(ctx, fg);
+    graphics_draw_text(ctx, title, f_title,
+                       GRect(r.origin.x + 8, r.origin.y + 4, r.size.w - 16,
+                             r.size.h - 8),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -114,6 +187,7 @@ static int s_folder_order_len;
  * shift indices (the Favorites folder appears/disappears at position 0). */
 static Window *s_folder_window;
 static MenuLayer *s_folder_menu;
+static Layer *s_folder_bg;
 static TextLayer *s_folder_overlay;
 static char s_folder_current_title[PACK_CATEGORY_MAX + 1];
 static int s_folder_current;
@@ -133,6 +207,7 @@ static int s_detail_ordinal;
 /* List window. */
 static Window *s_list_window;
 static MenuLayer *s_menu;
+static Layer *s_list_bg;
 static TextLayer *s_overlay;
 
 /* Status overlay bookkeeping (list and folder windows share one timer). */
@@ -140,6 +215,7 @@ static TextLayer *s_overlay_target;
 
 /* Detail window (created once, reused). */
 static Window *s_detail_window;
+static Layer *s_detail_bg;
 static ScrollLayer *s_scroll;
 static TextLayer *s_detail_header;
 static TextLayer *s_detail_body;
@@ -760,7 +836,7 @@ static void outbox_failed_cb(DictionaryIterator *iterator, AppMessageResult reas
 /* ------------------------------------------------------------------ */
 
 static void detail_background_update_proc(Layer *layer, GContext *ctx) {
-  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_context_set_fill_color(ctx, th_bg());
   graphics_fill_rect(ctx, layer_get_bounds(layer), 0, GCornerNone);
 }
 
@@ -866,6 +942,11 @@ static void detail_apply_content(void) {
   if (!s_detail_header || !s_scroll || !s_detail_body || !s_detail_window) {
     return;
   }
+  /* Re-apply theme colors on every appear (the theme may have changed
+   * in Settings while this window was hidden). */
+  text_layer_set_text_color(s_detail_header, th_fg());
+  text_layer_set_text_color(s_detail_body, th_fg());
+  if (s_detail_bg) layer_mark_dirty(s_detail_bg);
   text_layer_set_text(s_detail_header, s_detail_name); /* static buffer */
 
   GRect bounds = layer_get_bounds(window_get_root_layer(s_detail_window));
@@ -890,12 +971,11 @@ static void detail_window_load(Window *window) {
 
   const int header_h = 32;
 
-  /* Opaque dark background first: the app theme is light-on-black and
-   * layer defaults vary by platform. */
-  Layer *background = layer_create(bounds);
-  if (background) {
-    layer_set_update_proc(background, detail_background_update_proc);
-    layer_add_child(root, background);
+  /* Opaque themed background first: layer defaults vary by platform. */
+  s_detail_bg = layer_create(bounds);
+  if (s_detail_bg) {
+    layer_set_update_proc(s_detail_bg, detail_background_update_proc);
+    layer_add_child(root, s_detail_bg);
   }
 
   /* Layers are created once and reused across visits; content is
@@ -933,6 +1013,10 @@ static void detail_window_appear(Window *window) {
 
 static void detail_window_unload(Window *window) {
   /* The window is being deinited (app exit): free the layers. */
+  if (s_detail_bg) {
+    layer_destroy(s_detail_bg);
+    s_detail_bg = NULL;
+  }
   if (s_detail_body) {
     text_layer_destroy(s_detail_body);
     s_detail_body = NULL;
@@ -1032,9 +1116,9 @@ static void open_detail(int recipe_ordinal) {
 static void draw_title_bar(GContext *ctx, const Layer *cell_layer,
                            const char *title) {
   GRect bounds = layer_get_bounds(cell_layer);
-  graphics_context_set_fill_color(ctx, GColorLightGray);
+  graphics_context_set_fill_color(ctx, th_panel());
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
-  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_context_set_text_color(ctx, th_fg());
   graphics_draw_text(ctx, title,
                      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), bounds,
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
@@ -1082,7 +1166,7 @@ static void folder_menu_draw_row(GContext *ctx, const Layer *cell_layer,
   const Folder *f = &s_folders[s_folder_current];
   if (cell_index->row >= f->count) return;
   uint8_t ordinal = s_folder_order[f->start + cell_index->row];
-  menu_cell_basic_draw(ctx, cell_layer, s_recipe_names[ordinal], NULL, NULL);
+  draw_menu_row(ctx, cell_layer, s_recipe_names[ordinal], NULL);
 }
 
 static void folder_menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
@@ -1115,6 +1199,13 @@ static void folder_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
 
+  /* Themed background behind the menu (shows through gaps/overscroll). */
+  s_folder_bg = layer_create(bounds);
+  if (s_folder_bg) {
+    layer_set_update_proc(s_folder_bg, themed_background_update_proc);
+    layer_add_child(root, s_folder_bg);
+  }
+
   s_folder_menu = menu_layer_create(bounds);
   if (s_folder_menu) {
     MenuLayerCallbacks callbacks = {
@@ -1144,10 +1235,19 @@ static void folder_window_load(Window *window) {
 }
 
 static void folder_window_appear(Window *window) {
+  if (s_folder_bg) layer_mark_dirty(s_folder_bg);
+  if (s_folder_overlay) {
+    text_layer_set_background_color(s_folder_overlay, th_sel_bg());
+    text_layer_set_text_color(s_folder_overlay, th_sel_fg());
+  }
   if (s_folder_menu) menu_layer_reload_data(s_folder_menu);
 }
 
 static void folder_window_unload(Window *window) {
+  if (s_folder_bg) {
+    layer_destroy(s_folder_bg);
+    s_folder_bg = NULL;
+  }
   if (s_folder_overlay) {
     text_layer_destroy(s_folder_overlay);
     s_folder_overlay = NULL;
@@ -1359,9 +1459,9 @@ static void kb_pick_result(int i) {
 
 static void kb_draw_key(GContext *ctx, GRect r, const char *label,
                         bool pressed) {
-  graphics_context_set_fill_color(ctx, pressed ? GColorBlack : GColorWhite);
+  graphics_context_set_fill_color(ctx, pressed ? th_sel_bg() : th_bg());
   graphics_fill_rect(ctx, r, 4, GCornerNone);
-  graphics_context_set_text_color(ctx, pressed ? GColorWhite : GColorBlack);
+  graphics_context_set_text_color(ctx, pressed ? th_sel_fg() : th_fg());
   bool word = strlen(label) > 1;
   GFont f =
       word ? fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD)
@@ -1452,14 +1552,14 @@ static void kb_format_more(char *buf, size_t len, int n) {
 static void kb_draw_results(GContext *ctx, GRect b) {
   GFont f = fonts_get_system_font(FONT_KEY_GOTHIC_18);
   if (!touch_service_is_enabled()) {
-    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_context_set_text_color(ctx, th_dim());
     graphics_draw_text(ctx, "Touch is off - enable it in Settings", f,
                        kb_result_rect(b, 0), GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentCenter, NULL);
     return;
   }
   if (s_search_query[0] == '\0') {
-    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_context_set_text_color(ctx, th_dim());
     graphics_draw_text(ctx, "Type to search", f, kb_result_rect(b, 0),
                        GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentCenter, NULL);
@@ -1467,7 +1567,7 @@ static void kb_draw_results(GContext *ctx, GRect b) {
   }
   int n = kb_results_visible(b);
   if (n == 0) {
-    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_context_set_text_color(ctx, th_dim());
     graphics_draw_text(ctx, "No matches", f, kb_result_rect(b, 0),
                        GTextOverflowModeTrailingEllipsis,
                        GTextAlignmentCenter, NULL);
@@ -1477,10 +1577,10 @@ static void kb_draw_results(GContext *ctx, GRect b) {
     GRect r = kb_result_rect(b, i);
     bool hl = s_kb_result_pressed == i;
     if (hl) {
-      graphics_context_set_fill_color(ctx, GColorBlack);
+      graphics_context_set_fill_color(ctx, th_sel_bg());
       graphics_fill_rect(ctx, r, 5, GCornerNone);
     }
-    graphics_context_set_text_color(ctx, hl ? GColorWhite : GColorBlack);
+    graphics_context_set_text_color(ctx, hl ? th_sel_fg() : th_fg());
     graphics_draw_text(ctx, s_recipe_names[s_search_matches[i]], f,
                        GRect(r.origin.x + 6, r.origin.y + 2, r.size.w - 12,
                              r.size.h),
@@ -1493,7 +1593,7 @@ static void kb_draw_results(GContext *ctx, GRect b) {
     if (hr.origin.y + KB_RESULT_ROW_H <= kb_panel_rect(b).origin.y) {
       char buf[16];
       kb_format_more(buf, sizeof(buf), s_search_match_count - n);
-      graphics_context_set_text_color(ctx, GColorDarkGray);
+      graphics_context_set_text_color(ctx, th_dim());
       graphics_draw_text(ctx, buf, fonts_get_system_font(FONT_KEY_GOTHIC_14),
                          hr, GTextOverflowModeTrailingEllipsis,
                          GTextAlignmentCenter, NULL);
@@ -1503,14 +1603,14 @@ static void kb_draw_results(GContext *ctx, GRect b) {
 
 static void kb_draw_bar(GContext *ctx, GRect b) {
   GRect bar = kb_bar_rect(b);
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, th_bg());
   graphics_fill_rect(ctx, bar, bar.size.h / 2, GCornerNone);
-  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, th_fg());
   graphics_draw_round_rect(ctx, bar, bar.size.h / 2 - 1);
 
   /* Magnifier: circle + handle, drawn with primitives (no icon assets). */
   int cx = bar.origin.x + 14, cy = bar.origin.y + bar.size.h / 2;
-  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, th_fg());
   graphics_draw_circle(ctx, GPoint(cx, cy - 1), 4);
   graphics_draw_line(ctx, GPoint(cx + 3, cy + 2), GPoint(cx + 6, cy + 5));
 
@@ -1527,20 +1627,20 @@ static void kb_draw_bar(GContext *ctx, GRect b) {
                .w > tr.size.w - 4) {
       shown++;
     }
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, th_fg());
     graphics_draw_text(ctx, shown, tf, tr, GTextOverflowModeFill,
                        GTextAlignmentLeft, NULL);
     GSize ts = graphics_text_layout_get_content_size(shown, tf, tr,
                                                      GTextOverflowModeFill,
                                                      GTextAlignmentLeft);
-    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_context_set_fill_color(ctx, th_fg());
     graphics_fill_rect(
         ctx,
         GRect(tr.origin.x + (int)ts.w + 1, bar.origin.y + 6, 2,
               bar.size.h - 12),
         0, GCornerNone);
   } else {
-    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_context_set_text_color(ctx, th_dim());
     graphics_draw_text(ctx, "Search recipes...",
                        fonts_get_system_font(FONT_KEY_GOTHIC_18), tr,
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
@@ -1550,14 +1650,14 @@ static void kb_draw_bar(GContext *ctx, GRect b) {
 
 static void kb_update(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, th_bg());
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
   kb_draw_bar(ctx, b);
   kb_draw_results(ctx, b);
 
   GRect pr = kb_panel_rect(b);
-  graphics_context_set_fill_color(ctx, GColorLightGray);
+  graphics_context_set_fill_color(ctx, th_panel());
   graphics_fill_rect(ctx, pr, 0, GCornerNone);
   char label[12];
   for (int row = 0; row < KB_ROWS; row++) {
@@ -1710,6 +1810,133 @@ static void open_search(void) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Settings window: theme toggle                                       */
+/* ------------------------------------------------------------------ */
+
+static Window *s_settings_window;
+static Layer *s_settings_layer;
+
+#define SETTINGS_ROW_H 44
+#define SETTINGS_ROW_GAP 6
+
+static GRect settings_option_rect(GRect b, int i) {
+  int top = 44 + i * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
+  return GRect(8, top, b.size.w - 16, SETTINGS_ROW_H);
+}
+
+static void settings_layer_update(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, th_bg());
+  graphics_fill_rect(ctx, b, 0, GCornerNone);
+
+  graphics_context_set_text_color(ctx, th_fg());
+  graphics_draw_text(ctx, "Theme",
+                     fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                     GRect(8, 6, b.size.w - 16, 28),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                     NULL);
+
+  const char *opts[2] = {"Light", "Dark"};
+  for (int i = 0; i < 2; i++) {
+    bool active = (i == 1) == s_theme_dark; /* row 1 = Dark */
+    GRect r = settings_option_rect(b, i);
+    graphics_context_set_fill_color(ctx, active ? th_sel_bg() : th_panel());
+    graphics_fill_rect(ctx, r, 6, GCornerNone);
+    graphics_context_set_text_color(ctx, active ? th_sel_fg() : th_fg());
+    graphics_draw_text(ctx, opts[i],
+                       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+                       GRect(r.origin.x + 10, r.origin.y + 8, r.size.w - 20,
+                             28),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
+    if (active) {
+      /* simple check mark */
+      graphics_context_set_stroke_color(ctx, th_sel_fg());
+      graphics_draw_line(
+          ctx, GPoint(r.origin.x + r.size.w - 28, r.origin.y + 22),
+          GPoint(r.origin.x + r.size.w - 22, r.origin.y + 28));
+      graphics_draw_line(
+          ctx, GPoint(r.origin.x + r.size.w - 22, r.origin.y + 28),
+          GPoint(r.origin.x + r.size.w - 12, r.origin.y + 14));
+    }
+  }
+
+  graphics_context_set_text_color(ctx, th_dim());
+  graphics_draw_text(ctx, "Tap or press SELECT",
+                     fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                     GRect(8, b.size.h - 24, b.size.w - 16, 18),
+                     GTextOverflowModeTrailingEllipsis,
+                     GTextAlignmentCenter, NULL);
+}
+
+static void settings_apply_theme(bool dark) {
+  if (theme_set(dark)) vibes_short_pulse();
+  if (s_settings_layer) layer_mark_dirty(s_settings_layer);
+}
+
+static void settings_touch_cb(const TouchEvent *e, void *ctx) {
+  if (!s_settings_layer || e->type != TouchEvent_Touchdown) return;
+  GRect b = layer_get_bounds(s_settings_layer);
+  GPoint p = GPoint(e->x, e->y);
+  for (int i = 0; i < 2; i++) {
+    GRect r = settings_option_rect(b, i);
+    if (grect_contains_point(&r, &p)) {
+      settings_apply_theme(i == 1);
+      return;
+    }
+  }
+}
+
+static void settings_toggle_cb(ClickRecognizerRef rec, void *ctx) {
+  settings_apply_theme(!s_theme_dark);
+}
+
+static void settings_click_config(void *context) {
+  /* SELECT toggles between the two themes; BACK pops (system default). */
+  window_single_click_subscribe(BUTTON_ID_SELECT, settings_toggle_cb);
+}
+
+static void settings_window_load(Window *w) {
+  Layer *root = window_get_root_layer(w);
+  s_settings_layer = layer_create(layer_get_bounds(root));
+  if (s_settings_layer) {
+    layer_set_update_proc(s_settings_layer, settings_layer_update);
+    layer_add_child(root, s_settings_layer);
+  }
+}
+
+static void settings_window_appear(Window *w) {
+  touch_service_subscribe(settings_touch_cb, NULL);
+}
+
+static void settings_window_disappear(Window *w) {
+  touch_service_unsubscribe();
+}
+
+static void settings_window_unload(Window *w) {
+  if (s_settings_layer) {
+    layer_destroy(s_settings_layer);
+    s_settings_layer = NULL;
+  }
+}
+
+static void open_settings(void) {
+  if (!s_settings_window) {
+    s_settings_window = window_create();
+    if (!s_settings_window) return;
+    window_set_click_config_provider(s_settings_window, settings_click_config);
+    window_set_window_handlers(s_settings_window, (WindowHandlers){
+                                                      .load = settings_window_load,
+                                                      .appear = settings_window_appear,
+                                                      .disappear =
+                                                          settings_window_disappear,
+                                                      .unload = settings_window_unload,
+                                                  });
+  }
+  window_stack_push(s_settings_window, true);
+}
+
+/* ------------------------------------------------------------------ */
 /* List window (top level + search mode)                               */
 /* ------------------------------------------------------------------ */
 
@@ -1718,12 +1945,14 @@ static void open_search(void) {
 #define TOP_EMPTY 1u
 #define TOP_FOLDER 2u
 #define TOP_SYNC 3u
+#define TOP_SETTINGS 4u
 
 static uint16_t top_level_rows(void) {
   uint16_t rows = 1; /* Search */
   if (s_recipe_count == 0) rows += 1;
   rows += (uint16_t)s_folder_count;
   rows += 1; /* Sync */
+  rows += 1; /* Settings */
   return rows;
 }
 
@@ -1731,6 +1960,9 @@ static uint16_t top_level_rows(void) {
 static uint8_t top_item_at(uint16_t row, uint8_t *folder) {
   *folder = 0;
   if (row == 0) return TOP_SEARCH;
+  uint16_t total = top_level_rows();
+  if (row == total - 1) return TOP_SETTINGS;
+  if (row == total - 2) return TOP_SYNC;
   uint16_t r = row;
   if (s_recipe_count == 0) {
     if (r == 1) return TOP_EMPTY;
@@ -1757,19 +1989,21 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer,
   uint8_t folder = 0;
   switch (top_item_at(row, &folder)) {
     case TOP_SEARCH:
-      menu_cell_basic_draw(ctx, cell_layer, "Search",
-                           "Find a recipe by name", NULL);
+      draw_menu_row(ctx, cell_layer, "Search", "Find a recipe by name");
       break;
     case TOP_EMPTY:
-      menu_cell_basic_draw(ctx, cell_layer, "No recipes yet",
-                           "Sync from your phone", NULL);
+      draw_menu_row(ctx, cell_layer, "No recipes yet", "Sync from your phone");
       break;
     case TOP_FOLDER:
-      menu_cell_basic_draw(ctx, cell_layer, s_folders[folder].title,
-                           folder_subtitle(&s_folders[folder]), NULL);
+      draw_menu_row(ctx, cell_layer, s_folders[folder].title,
+                    folder_subtitle(&s_folders[folder]));
+      break;
+    case TOP_SETTINGS:
+      draw_menu_row(ctx, cell_layer, "Settings",
+                    s_theme_dark ? "Theme: Dark" : "Theme: Light");
       break;
     default:
-      menu_cell_basic_draw(ctx, cell_layer, "Sync from phone", NULL, NULL);
+      draw_menu_row(ctx, cell_layer, "Sync from phone", NULL);
       break;
   }
 }
@@ -1787,6 +2021,9 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
     case TOP_FOLDER:
       open_folder(folder);
       break;
+    case TOP_SETTINGS:
+      open_settings();
+      break;
     default:
       start_sync("Syncing recipes...", false);
       break;
@@ -1796,6 +2033,13 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
 static void list_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
+
+  /* Themed background behind the menu (shows through gaps/overscroll). */
+  s_list_bg = layer_create(bounds);
+  if (s_list_bg) {
+    layer_set_update_proc(s_list_bg, themed_background_update_proc);
+    layer_add_child(root, s_list_bg);
+  }
 
   s_menu = menu_layer_create(bounds);
   if (s_menu) {
@@ -1822,7 +2066,20 @@ static void list_window_load(Window *window) {
   }
 }
 
+static void list_window_appear(Window *window) {
+  if (s_list_bg) layer_mark_dirty(s_list_bg);
+  if (s_overlay) {
+    text_layer_set_background_color(s_overlay, th_sel_bg());
+    text_layer_set_text_color(s_overlay, th_sel_fg());
+  }
+  if (s_menu) menu_layer_reload_data(s_menu);
+}
+
 static void list_window_unload(Window *window) {
+  if (s_list_bg) {
+    layer_destroy(s_list_bg);
+    s_list_bg = NULL;
+  }
   if (s_overlay) {
     text_layer_destroy(s_overlay);
     s_overlay = NULL;
@@ -1840,6 +2097,8 @@ static void list_window_unload(Window *window) {
 static void prv_init(void) {
   /* Let the system bridge touches to menu/scroll navigation (emery). */
   app_touch_navigation_enable(true);
+
+  theme_load();
 
   if (storage_load()) {
     rebuild_menu_index();
@@ -1862,6 +2121,7 @@ static void prv_init(void) {
   if (s_list_window) {
     window_set_window_handlers(s_list_window, (WindowHandlers){
                                                   .load = list_window_load,
+                                                  .appear = list_window_appear,
                                                   .unload = list_window_unload,
                                               });
     window_stack_push(s_list_window, true);
@@ -1908,6 +2168,10 @@ static void prv_deinit(void) {
   if (s_folder_window) {
     window_destroy(s_folder_window); /* fires unload -> layers freed */
     s_folder_window = NULL;
+  }
+  if (s_settings_window) {
+    window_destroy(s_settings_window); /* fires unload -> layers freed */
+    s_settings_window = NULL;
   }
   if (s_list_window) {
     window_destroy(s_list_window); /* fires unload -> layers freed */
