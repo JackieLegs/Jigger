@@ -1,29 +1,33 @@
 {
   "name": "jigger",
-  "author": "MakeAwesomeHappen",
+  "author": "Jigger contributors",
   "version": "1.0.0",
-  "keywords": ["pebble-app"],
+  "keywords": [
+    "pebble-app",
+    "cocktail",
+    "recipes"
+  ],
   "private": true,
   "dependencies": {},
   "pebble": {
-    "displayName": "jigger",
+    "displayName": "Jigger",
     "uuid": "c4d25797-1657-4bdf-ba43-a08a28de0bcd",
     "sdkVersion": "3",
     "enableMultiJS": true,
     "targetPlatforms": [
-      "aplite",
-      "basalt",
-      "chalk",
-      "diorite",
-      "emery",
-      "flint",
-      "gabbro"
+      "emery"
     ],
     "watchapp": {
       "watchface": false
     },
     "messageKeys": [
-      "dummy"
+      "RequestRecipes",
+      "PackIndex",
+      "PackData",
+      "PackEnd"
+    ],
+    "capabilities": [
+      "configurable"
     ],
     "resources": {
       "media": []
