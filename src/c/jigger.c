@@ -28,6 +28,10 @@
 
 #define SYNC_TIMEOUT_MS 15000
 #define OVERLAY_HIDE_MS 3500
+/* The phone's JS environment can need a moment after a fresh launch;
+ * retry the launch-time auto-sync a couple of times before giving up. */
+#define AUTO_SYNC_MAX_RETRIES 2
+#define AUTO_SYNC_RETRY_MS 2500
 
 /* Persistent storage layout (key/value Storage API). */
 #define KEY_FORMAT_VERSION 0u
@@ -74,6 +78,11 @@ static TextLayer *s_detail_body;
 /* Timers. */
 static AppTimer *s_sync_timer;
 static AppTimer *s_overlay_timer;
+static AppTimer *s_retry_timer;
+
+/* Sync session flags. */
+static bool s_auto_sync;        /* current sync is the launch-time auto-sync */
+static int s_auto_sync_retries; /* auto-sync retries used so far */
 
 /* ------------------------------------------------------------------ */
 /* Persistent storage                                                  */
@@ -231,23 +240,93 @@ static void stop_sync_timer(void) {
   }
 }
 
+static void cancel_retry_timer(void) {
+  if (s_retry_timer) {
+    app_timer_cancel(s_retry_timer);
+    s_retry_timer = NULL;
+  }
+}
+
 static void sync_failed(const char *message) {
   stop_sync_timer();
+  cancel_retry_timer();
   s_syncing = false;
+  s_auto_sync = false;
   reset_rx();
   show_overlay_temporary(message);
   APP_LOG(APP_LOG_LEVEL_WARNING, "sync failed: %s", message);
 }
 
+static void send_sync_request(void);
+static void handle_sync_failure(const char *message);
+static void sync_timeout_cb(void *context);
+
+static void auto_sync_retry_cb(void *context) {
+  s_retry_timer = NULL;
+  APP_LOG(APP_LOG_LEVEL_INFO, "auto-sync retry %d/%d", s_auto_sync_retries,
+          AUTO_SYNC_MAX_RETRIES);
+  s_syncing = true;
+  send_sync_request();
+}
+
+static void schedule_auto_retry(void) {
+  s_auto_sync_retries++;
+  s_syncing = false;
+  reset_rx();
+  set_overlay("Loading recipes...");
+  s_retry_timer = app_timer_register(AUTO_SYNC_RETRY_MS, auto_sync_retry_cb,
+                                     NULL);
+}
+
+/*
+ * Failure path for a sync. The launch-time auto-sync retries a couple of
+ * times (the phone's JS environment can need a moment after a fresh
+ * launch); manual syncs just report the error.
+ */
+static void handle_sync_failure(const char *message) {
+  if (s_auto_sync && s_auto_sync_retries < AUTO_SYNC_MAX_RETRIES) {
+    APP_LOG(APP_LOG_LEVEL_INFO, "sync failed (%s); auto-retry %d/%d", message,
+            s_auto_sync_retries + 1, AUTO_SYNC_MAX_RETRIES);
+    schedule_auto_retry();
+    return;
+  }
+  sync_failed(message);
+}
+
+static void send_sync_request(void) {
+  DictionaryIterator *iter = NULL;
+  AppMessageResult result = app_message_outbox_begin(&iter);
+  if (result != APP_MSG_OK || !iter) {
+    APP_LOG(APP_LOG_LEVEL_WARNING, "outbox_begin failed: %d", (int)result);
+    handle_sync_failure("Phone not reachable");
+    return;
+  }
+  DictionaryResult wr = dict_write_int32(iter, MESSAGE_KEY_RequestRecipes, 1);
+  if (wr != DICT_OK) {
+    APP_LOG(APP_LOG_LEVEL_WARNING, "dict_write failed: %d", (int)wr);
+    handle_sync_failure("Phone not reachable");
+    return;
+  }
+  result = app_message_outbox_send();
+  if (result != APP_MSG_OK) {
+    APP_LOG(APP_LOG_LEVEL_WARNING, "outbox_send failed: %d", (int)result);
+    handle_sync_failure("Send failed - try again");
+    return;
+  }
+  s_sync_timer = app_timer_register(SYNC_TIMEOUT_MS, sync_timeout_cb, NULL);
+}
+
 static void sync_timeout_cb(void *context) {
   s_sync_timer = NULL;
   if (s_syncing) {
-    sync_failed("No response from phone");
+    handle_sync_failure("No response from phone");
   }
 }
 
 static void finish_sync(void) {
   stop_sync_timer();
+  cancel_retry_timer();
+  s_auto_sync = false;
 
   s_rx[s_rx_len] = '\0';
   int count = pack_count_recipes(s_rx, s_line, sizeof(s_line));
@@ -282,32 +361,15 @@ static void finish_sync(void) {
   APP_LOG(APP_LOG_LEVEL_INFO, "synced %d recipes (%d bytes)", count, s_pack_len);
 }
 
-static void start_sync(const char *busy_text) {
+static void start_sync(const char *busy_text, bool is_auto) {
   if (s_syncing) return;
+  cancel_retry_timer();
   s_syncing = true;
+  s_auto_sync = is_auto;
+  if (is_auto) s_auto_sync_retries = 0;
   reset_rx();
   set_overlay(busy_text);
-
-  DictionaryIterator *iter = NULL;
-  AppMessageResult result = app_message_outbox_begin(&iter);
-  if (result != APP_MSG_OK || !iter) {
-    APP_LOG(APP_LOG_LEVEL_WARNING, "outbox_begin failed: %d", (int)result);
-    sync_failed("Phone not reachable");
-    return;
-  }
-  DictionaryResult wr = dict_write_int32(iter, MESSAGE_KEY_RequestRecipes, 1);
-  if (wr != DICT_OK) {
-    APP_LOG(APP_LOG_LEVEL_WARNING, "dict_write failed: %d", (int)wr);
-    sync_failed("Phone not reachable");
-    return;
-  }
-  result = app_message_outbox_send();
-  if (result != APP_MSG_OK) {
-    APP_LOG(APP_LOG_LEVEL_WARNING, "outbox_send failed: %d", (int)result);
-    sync_failed("Send failed - try again");
-    return;
-  }
-  s_sync_timer = app_timer_register(SYNC_TIMEOUT_MS, sync_timeout_cb, NULL);
+  send_sync_request();
 }
 
 /* ------------------------------------------------------------------ */
@@ -375,13 +437,18 @@ static void outbox_failed_cb(DictionaryIterator *iterator, AppMessageResult reas
                              void *context) {
   APP_LOG(APP_LOG_LEVEL_WARNING, "outbox failed: %d", (int)reason);
   if (s_syncing) {
-    sync_failed("Phone not reachable");
+    handle_sync_failure("Phone not reachable");
   }
 }
 
 /* ------------------------------------------------------------------ */
 /* Detail window                                                       */
 /* ------------------------------------------------------------------ */
+
+static void detail_background_update_proc(Layer *layer, GContext *ctx) {
+  graphics_context_set_fill_color(ctx, GColorBlack);
+  graphics_fill_rect(ctx, layer_get_bounds(layer), 0, GCornerNone);
+}
 
 typedef struct {
   int target; /* 0-based recipe index to collect */
@@ -503,12 +570,19 @@ static void detail_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
 
-  const int header_top = STATUS_BAR_LAYER_HEIGHT;
-  const int header_h = 30;
+  const int header_h = 32;
+
+  /* Opaque dark background first: the app theme is light-on-black and
+   * layer defaults vary by platform. */
+  Layer *background = layer_create(bounds);
+  if (background) {
+    layer_set_update_proc(background, detail_background_update_proc);
+    layer_add_child(root, background);
+  }
 
   /* Layers are created once and reused across visits; content is
    * (re)applied by detail_apply_content() on every appear. */
-  s_detail_header = text_layer_create(GRect(0, header_top, bounds.size.w, header_h));
+  s_detail_header = text_layer_create(GRect(0, 0, bounds.size.w, header_h));
   if (s_detail_header) {
     text_layer_set_background_color(s_detail_header, GColorClear);
     text_layer_set_text_color(s_detail_header, GColorWhite);
@@ -516,7 +590,7 @@ static void detail_window_load(Window *window) {
     layer_add_child(root, text_layer_get_layer(s_detail_header));
   }
 
-  const int body_top = header_top + header_h;
+  const int body_top = header_h;
   s_scroll = scroll_layer_create(
       GRect(0, body_top, bounds.size.w, bounds.size.h - body_top));
   if (!s_scroll) return;
@@ -566,11 +640,12 @@ static void detail_scroll_by(int dy) {
 }
 
 static void detail_up_cb(ClickRecognizerRef recognizer, void *context) {
-  detail_scroll_by(-48);
+  /* ScrollLayer: scrolling up increments .y, down decrements it. */
+  detail_scroll_by(48);
 }
 
 static void detail_down_cb(ClickRecognizerRef recognizer, void *context) {
-  detail_scroll_by(48);
+  detail_scroll_by(-48);
 }
 
 static void detail_click_config(void *context) {
@@ -637,7 +712,7 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
   if (s_name_count > 0 && row < (uint16_t)s_name_count) {
     open_detail((int)row);
   } else {
-    start_sync("Syncing recipes...");
+    start_sync("Syncing recipes...", false);
   }
 }
 
@@ -717,9 +792,9 @@ static void prv_init(void) {
 
   /* First run (or wiped storage): try to pull the starter library from
    * the phone right away. A single outbound message - the phone paces
-   * its chunk replies. */
+   * its chunk replies. Retries cover a slow JS start-up. */
   if (s_name_count == 0) {
-    start_sync("Loading recipes...");
+    start_sync("Loading recipes...", true);
   }
 }
 
@@ -732,6 +807,7 @@ static void prv_deinit(void) {
     app_timer_cancel(s_overlay_timer);
     s_overlay_timer = NULL;
   }
+  cancel_retry_timer();
   /* window_stack_pop() does not destroy windows; the app owns them. */
   if (s_detail_window) {
     window_destroy(s_detail_window); /* fires unload -> layers freed */
