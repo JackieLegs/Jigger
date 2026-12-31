@@ -249,7 +249,7 @@ function chunkText(text, size) {
   return chunks;
 }
 
-module.exports = {
+var api = {
   MAGIC: MAGIC,
   LIMITS: LIMITS,
   MAX_RECIPES: MAX_RECIPES,
@@ -267,3 +267,15 @@ module.exports = {
   parseImportText: parseImportText,
   chunkText: chunkText
 };
+
+/*
+ * Dual export: CommonJS for the PebbleKit JS bundle and the node tests,
+ * browser global for config/index.html (which loads this same file, so
+ * the hosted page and the phone share one validation implementation).
+ */
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = api;
+}
+if (typeof window !== 'undefined') {
+  window.JiggerPack = api;
+}
