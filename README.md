@@ -10,13 +10,16 @@ config page ("Recipe Studio").
 
 ## Features
 
-- 📋 Recipe list organised into **category folders** (MenuLayer sections),
-  with instant scroll (touch navigation + buttons)
-- ⭐ **Favorites**: long-press a recipe (list) or long-press SELECT
-  (detail) to favorite it — favorites collect in their own folder at the
-  top of the list and sync back to the phone
-- 🔎 **Search**: an on-screen letter keyboard filters recipes live by
-  name or category
+- 📁 **Real category folders**: the top level is a short menu of folders
+  (Favorites when non-empty, then one per category, then Other) with
+  recipe-count subtitles — tapping a folder opens a drill-down view of
+  its recipes, so large libraries never mean one long scroll
+- ⭐ **Favorites**: long-press a recipe (in a folder or search results)
+  or long-press SELECT (detail) to favorite it — favorites collect in
+  their own folder at the top and sync back to the phone
+- 🔎 **Search at the top**: a pinned search bar shows what you type; an
+  on-screen letter keyboard (A–Z, Space, ⌫) filters by name or category,
+  and results appear only once you have searched
 - 📖 Detail view: ingredients and numbered instructions
 - 📥 Import from the phone: bundled starter library + JSON recipe packs
   via a mobile-friendly config page
@@ -28,11 +31,11 @@ config page ("Recipe Studio").
 
 | Action | How |
 |---|---|
-| Browse categories | Scroll the list — sections: **Favorites** (when non-empty), then each category alphabetically, then **Other** |
-| Open a recipe | Tap/click the row (or press SELECT) |
-| Favorite / unfavorite | **Long-press** a row in the list, or **long-press SELECT** in the detail view |
-| Search | Scroll to **Search...**, tap letters (A–Z, Space, ⌫); results filter live; **Done** leaves search (BACK exits the app) |
-| Sync from phone | Scroll to **Sync from phone** |
+| Open a folder | Tap a folder row (Favorites / a category / Other); BACK returns to the top level |
+| Open a recipe | Tap the row inside a folder (or a search result) |
+| Favorite / unfavorite | **Long-press** a recipe row (folder view) or **long-press SELECT** in the detail view |
+| Search | Tap **Search** (top row): type letters on the on-screen keyboard; results appear as you type; **Done** leaves search |
+| Sync from phone | Tap **Sync from phone** |
 | Add/edit recipes | Gear icon next to Jigger in the Pebble app → Recipe Studio |
 
 Categories are assigned per recipe in the Recipe Studio (or in imported
