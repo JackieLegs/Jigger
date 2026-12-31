@@ -22,7 +22,8 @@ jobs:
       - name: Install pebble-tool
         run: |
           python3 -m venv /opt/pebble-venv
-          /opt/pebble-venv/bin/pip install pebble-tool
+          # pebble-tool uses uv to manage the SDK's Python virtualenv.
+          /opt/pebble-venv/bin/pip install pebble-tool uv
           echo "/opt/pebble-venv/bin" >> "$GITHUB_PATH"
 
       - name: Install Pebble SDK

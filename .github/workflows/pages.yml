@@ -40,8 +40,6 @@ jobs:
           mkdir -p _site
           cp -r config src _site/
 
-      - uses: actions/configure-pages@v4
-
       - uses: actions/upload-pages-artifact@v3
         with:
           path: "_site"
