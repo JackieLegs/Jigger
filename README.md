@@ -112,23 +112,28 @@ packages into a scratch prefix and point `LD_LIBRARY_PATH` at them.
 
 ## Config page (Recipe Studio)
 
-`config/index.html` is a self-contained mobile page. It is published as
-a static site from the repository's **`gh-pages` branch** (no Actions
-involved — plain git hosting): the branch holds `config/` plus
-`src/pkjs/pack.js`, because the page loads `../src/pkjs/pack.js` so it
-shares one validation implementation with the phone.
+The recipe import page ("Recipe Studio") runs **locally on the phone** —
+no hosting, no network. `showConfiguration` opens a self-contained
+`data:text/html` URI built from `config/index.html` with `pack.js` and
+the starter library inlined (the same mechanism Clay for Pebble uses in
+its `encodeDataUri()`). The page shares one validation implementation
+with the phone side: the generator inlines the very same `pack.js`
+module that PebbleKit JS uses.
 
-To activate it (one-time, in the repo's web settings):
+```sh
+node tools/build-config-page.js   # regenerate after touching config/, pack.js or recipes.js
+```
 
-1. **Settings → Pages → Build and deployment → Source: Deploy from a
-   branch**, branch `gh-pages`, folder `/ (root)`.
-2. The site then lives at `https://jackielegs.github.io/Jigger/config/`
-   — which is exactly what `CONFIG_PAGE_URL` in `src/pkjs/index.js`
-   already points at.
+`tools/run-c-tests.sh` fails if `src/pkjs/config-page.js` is stale.
 
-Until Pages is enabled, the app still works: it syncs the bundled
-starter library and any pack saved previously; the gear icon simply
-has no page to open yet.
+The page's working set is kept in the webview's `localStorage` where the
+platform allows it (data:-URI pages have an opaque origin, so on some
+phones it won't persist between sessions — the imported pack itself is
+always safe: it lives in PebbleKit JS `localStorage`, keyed by app UUID).
+
+An optional web copy of the same page can still be published from the
+`gh-pages` branch (Settings → Pages → Deploy from a branch), but the app
+does not depend on it.
 
 ## Publishing (local workflow)
 

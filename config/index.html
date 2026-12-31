@@ -288,11 +288,18 @@
   /* ---------- starter library ---------- */
 
   function loadStarter() {
-    fetch('recipes.json', { cache: 'no-store' })
-      .then(function (res) {
+    /* The local (data: URI) build inlines window.JiggerRecipes; the
+     * hosted copy falls back to fetching recipes.json. */
+    var source;
+    if (window.JiggerRecipes) {
+      source = Promise.resolve(window.JiggerRecipes);
+    } else {
+      source = fetch('recipes.json', { cache: 'no-store' }).then(function (res) {
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
-      })
+      });
+    }
+    source
       .then(function (data) {
         var recipes = Array.isArray(data) ? data : data.recipes;
         var parsed = P.normalizePack(recipes);
