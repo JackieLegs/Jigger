@@ -205,7 +205,14 @@ test('normalizePack caps recipe count and pack size', () => {
 
   const huge = [];
   for (let i = 0; i < 200; i++) {
-    huge.push({ name: 'R' + i, ingredients: ['y'.repeat(64)], steps: ['z'.repeat(140)] });
+    // Deliberately oversized: several max-length ingredients and steps per
+    // recipe, so that even after normalizePack caps the list at MAX_RECIPES
+    // the serialized pack still exceeds MAX_PACK_BYTES.
+    huge.push({
+      name: 'R' + i,
+      ingredients: ['y'.repeat(64), 'y'.repeat(64), 'y'.repeat(64), 'y'.repeat(64)],
+      steps: ['z'.repeat(140), 'z'.repeat(140), 'z'.repeat(140), 'z'.repeat(140)],
+    });
   }
   const tooBig = pack.normalizePack(huge);
   assert.strictEqual(tooBig.ok, false);

@@ -38,8 +38,8 @@
 /* Limits                                                              */
 /* ------------------------------------------------------------------ */
 
-#define PACK_MAX_BYTES 8192 /* must match src/pkjs/pack.js MAX_PACK_BYTES */
-#define MAX_RECIPES 64      /* must match src/pkjs/pack.js MAX_RECIPES */
+#define PACK_MAX_BYTES 32768 /* must match src/pkjs/pack.js MAX_PACK_BYTES */
+#define MAX_RECIPES 128     /* must match src/pkjs/pack.js MAX_RECIPES */
 #define DETAIL_TEXT_MAX 4096
 
 #define SYNC_TIMEOUT_MS 15000
@@ -71,8 +71,9 @@
 #define STORAGE_FORMAT_VERSION 1
 #define STORE_CHUNK_SIZE 240u /* < PERSIST_DATA_MAX_LENGTH (256) */
 #define STORE_MAX_CHUNKS ((PACK_MAX_BYTES + STORE_CHUNK_SIZE - 1) / STORE_CHUNK_SIZE)
-#define KEY_THEME_DARK 100u /* theme flag; pack chunk keys use 0..37 */
-#define KEY_TEXT_LARGE 101u /* recipe text size (false = small/original) */
+#define KEY_THEME_DARK 200u /* theme flag; the larger pack limit pushes
+                               chunk keys past 101, so settings live above them */
+#define KEY_TEXT_LARGE 201u /* recipe text size (false = small/original) */
 
 /* ------------------------------------------------------------------ */
 /* Theme (dark/light)                                                  */
@@ -109,6 +110,18 @@ static bool text_size_set(bool large) {
   s_text_large = large;
   persist_write_bool(KEY_TEXT_LARGE, large);
   return true;
+}
+
+/* One-time key migration: the theme/text flags moved from storage keys
+ * 100/101 to 200/201 because the larger pack limit pushes the chunk keys
+ * past 101. Carry an existing preference over so it is not lost. */
+static void settings_migrate_keys(void) {
+  if (!persist_exists(KEY_THEME_DARK) && persist_exists(100)) {
+    persist_write_bool(KEY_THEME_DARK, persist_read_bool(100));
+  }
+  if (!persist_exists(KEY_TEXT_LARGE) && persist_exists(101)) {
+    persist_write_bool(KEY_TEXT_LARGE, persist_read_bool(101));
+  }
 }
 
 /* Recipe text sizes. "Small" is the original recipe-screen size; "Large"
@@ -2195,6 +2208,7 @@ static void prv_init(void) {
   /* Let the system bridge touches to menu/scroll navigation (emery). */
   app_touch_navigation_enable(true);
 
+  settings_migrate_keys();
   theme_load();
   text_size_load();
 

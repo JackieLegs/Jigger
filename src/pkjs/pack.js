@@ -22,8 +22,8 @@ var LIMITS = {
   step: 140
 };
 
-var MAX_RECIPES = 64;
-var MAX_PACK_BYTES = 8192;
+var MAX_RECIPES = 128;
+var MAX_PACK_BYTES = 32768;
 
 /*
  * AppMessage chunks. The guaranteed inbox is 124 bytes for the whole
