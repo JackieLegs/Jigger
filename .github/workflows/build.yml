@@ -1,0 +1,62 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Host tests (C parser, JS modules, JS<->C contract)
+        run: ./tools/run-c-tests.sh
+
+      - name: Install pebble-tool
+        run: |
+          python3 -m venv /opt/pebble-venv
+          /opt/pebble-venv/bin/pip install pebble-tool
+          echo "/opt/pebble-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Install Pebble SDK
+        run: pebble sdk install latest
+
+      - name: Build (emery)
+        run: |
+          SDK="$HOME/.local/share/pebble-sdk/SDKs/current"
+          export PATH="$SDK/toolchain/arm-none-eabi/bin:$PATH"
+          export CC=arm-none-eabi-gcc
+          pebble build
+
+      - name: Upload PBW artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jigger-pbw-${{ github.ref_name }}
+          path: build/jigger.pbw
+          if-no-files-found: error
+
+      - name: Version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          PKG_VERSION="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::tag v$TAG_VERSION does not match package.json version $PKG_VERSION"
+            exit 1
+          fi
+
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/jigger.pbw \
+            --title "Jigger $GITHUB_REF_NAME" \
+            --generate-notes
