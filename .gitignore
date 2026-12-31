@@ -3,3 +3,5 @@ build-host/
 *.pbw
 node_modules/
 .cache/
+.lock-waf*
+.wafpickle*
