@@ -12,11 +12,12 @@
  * bytes and AppMessage carries the text as bytes.
  */
 
-var MAGIC = 'JIGGER1';
+var MAGIC = 'JIGGER2';
 
 /* Keep in sync with src/c/pack.h */
 var LIMITS = {
   name: 40,
+  category: 24,
   ingredient: 64,
   step: 140
 };
@@ -139,7 +140,14 @@ function normalizeRecipe(input, index) {
   return {
     ok: errors.length === 0,
     errors: errors,
-    recipe: { name: name, ingredients: ingredients, steps: steps }
+    recipe: {
+      name: name,
+      category: truncateBytes(cleanText(input.category), LIMITS.category),
+      favorite: input.favorite === true || input.favorite === 'true' ||
+                input.favorite === 1 || input.favorite === '1',
+      ingredients: ingredients,
+      steps: steps
+    }
   };
 }
 
@@ -189,7 +197,15 @@ function normalizePack(input) {
 }
 
 function serializeRecipe(recipe) {
-  var lines = ['# ' + recipe.name];
+  var lines = [];
+  /* Modifiers apply to the recipe line that follows (JIGGER2). */
+  if (recipe.category) {
+    lines.push('! ' + recipe.category);
+  }
+  if (recipe.favorite) {
+    lines.push('*');
+  }
+  lines.push('# ' + recipe.name);
   var i;
   for (i = 0; i < recipe.ingredients.length; i++) {
     lines.push('@ ' + recipe.ingredients[i]);

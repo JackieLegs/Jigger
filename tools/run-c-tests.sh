@@ -34,7 +34,8 @@ node -e "
 
   var expected = [];
   recipes.forEach(function (r) {
-    expected.push('R|' + r.name);
+    expected.push('R|' + r.name + '|' + (r.category || '') + '|' +
+                  (r.favorite ? '1' : '0'));
     r.ingredients.forEach(function (i) { expected.push('I|' + i); });
     r.steps.forEach(function (s) { expected.push('S|' + s); });
   });

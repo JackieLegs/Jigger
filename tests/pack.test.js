@@ -26,6 +26,7 @@ test('LIMITS match src/c/pack.h', () => {
     return parseInt(m[1], 10);
   };
   assert.strictEqual(pack.LIMITS.name, grab('PACK_NAME_MAX'));
+  assert.strictEqual(pack.LIMITS.category, grab('PACK_CATEGORY_MAX'));
   assert.strictEqual(pack.LIMITS.ingredient, grab('PACK_INGREDIENT_MAX'));
   assert.strictEqual(pack.LIMITS.step, grab('PACK_STEP_MAX'));
 });
@@ -104,11 +105,54 @@ test('chunkText handles an empty text', () => {
   assert.deepStrictEqual(pack.chunkText('', 80), []);
 });
 
-test('serialize produces the JIGGER1 wire format', () => {
+test('serialize produces the JIGGER2 wire format', () => {
   const text = pack.serialize([
     { name: 'Test', ingredients: ['a', 'b'], steps: ['s1', 's2'] }
   ]);
-  assert.strictEqual(text, 'JIGGER1\n# Test\n@ a\n@ b\n> s1\n> s2\n');
+  assert.strictEqual(text, 'JIGGER2\n# Test\n@ a\n@ b\n> s1\n> s2\n');
+});
+
+test('serialize emits category and favorite modifiers', () => {
+  const text = pack.serialize([
+    {
+      name: 'Mai Tai',
+      category: 'Tiki',
+      favorite: true,
+      ingredients: ['1 oz aged rum'],
+      steps: ['Shake with crushed ice.']
+    }
+  ]);
+  assert.strictEqual(
+    text,
+    'JIGGER2\n! Tiki\n*\n# Mai Tai\n@ 1 oz aged rum\n' +
+    '> Shake with crushed ice.\n'
+  );
+});
+
+test('normalizeRecipe handles category and favorite', () => {
+  const r = pack.normalizeRecipe({
+    name: 'Whiskey Sour',
+    category: '  Classics  ',
+    favorite: 'true',
+    ingredients: ['2 oz bourbon'],
+    steps: ['Shake.']
+  }, 0);
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.recipe.category, 'Classics');
+  assert.strictEqual(r.recipe.favorite, true);
+
+  /* Missing category/favorite normalize to empty/false. */
+  const plain = pack.normalizeRecipe({
+    name: 'X', ingredients: ['a']
+  }, 0);
+  assert.strictEqual(plain.recipe.category, '');
+  assert.strictEqual(plain.recipe.favorite, false);
+
+  /* Over-long categories truncate at the byte limit. */
+  const long = pack.normalizeRecipe({
+    name: 'X', category: 'é'.repeat(30), ingredients: ['a']
+  }, 0);
+  assert.ok(pack.utf8Length(long.recipe.category) <= pack.LIMITS.category);
 });
 
 test('normalizePack accepts the documented import shapes', () => {

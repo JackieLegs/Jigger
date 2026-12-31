@@ -10,13 +10,35 @@ config page ("Recipe Studio").
 
 ## Features
 
-- 📋 Recipe list with instant scroll (touch navigation + buttons)
+- 📋 Recipe list organised into **category folders** (MenuLayer sections),
+  with instant scroll (touch navigation + buttons)
+- ⭐ **Favorites**: long-press a recipe (list) or long-press SELECT
+  (detail) to favorite it — favorites collect in their own folder at the
+  top of the list and sync back to the phone
+- 🔎 **Search**: an on-screen letter keyboard filters recipes live by
+  name or category
 - 📖 Detail view: ingredients and numbered instructions
 - 📥 Import from the phone: bundled starter library + JSON recipe packs
   via a mobile-friendly config page
 - 💾 On-watch persistent storage (1 MB on Pebble Time 2) — works
   standalone after the first sync
 - 🔄 Manual "Sync from phone" with gap detection, validation and retry
+
+## Using the app
+
+| Action | How |
+|---|---|
+| Browse categories | Scroll the list — sections: **Favorites** (when non-empty), then each category alphabetically, then **Other** |
+| Open a recipe | Tap/click the row (or press SELECT) |
+| Favorite / unfavorite | **Long-press** a row in the list, or **long-press SELECT** in the detail view |
+| Search | Scroll to **Search...**, tap letters (A–Z, Space, ⌫); results filter live; **Done** leaves search (BACK exits the app) |
+| Sync from phone | Scroll to **Sync from phone** |
+| Add/edit recipes | Gear icon next to Jigger in the Pebble app → Recipe Studio |
+
+Categories are assigned per recipe in the Recipe Studio (or in imported
+JSON via the `category` field). Old v1.0/v1.1 packs upgrade
+automatically: the first launch of v1.2 re-syncs from the phone to pick
+up the new format.
 
 ## How it works
 

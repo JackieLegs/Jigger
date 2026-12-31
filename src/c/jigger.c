@@ -1,17 +1,27 @@
 /*
  * Jigger — cocktail recipes on your wrist (Pebble Time 2 / emery).
  *
- * Watch side. Recipes live in a JIGGER1 pack (see src/c/pack.h):
+ * Watch side. Recipes live in a JIGGER1/JIGGER2 pack (see src/c/pack.h):
  *   - loaded from persistent storage at launch,
  *   - refreshed from the phone over AppMessage (chunked text),
  *   - stored locally so the app works standalone after the first sync.
  *
  * Phone side (src/pkjs/) owns importing: a bundled starter library plus
- * packs saved from the hosted config page (config/index.html).
+ * packs saved from the local config page (data: URI, config/index.html).
  *
- * UI: a MenuLayer list of recipes (+ a "Sync from phone" row) and a
- * ScrollLayer detail view with ingredients and numbered instructions.
- * Touch navigation is enabled so the touchscreen drives both.
+ * UI:
+ *   - MenuLayer list organised into sections: a Favorites folder first
+ *     (when non-empty), then one section per category (alphabetical),
+ *     then "Other" for uncategorized recipes, then a headerless action
+ *     section (Search... / Sync from phone).
+ *   - Search mode: an on-screen letter keyboard (A-Z, Space, Delete,
+ *     Done) with a live case-insensitive substring filter on names and
+ *     categories.
+ *   - Long-press a row (list) or long-press SELECT (detail) to toggle a
+ *     recipe's favorite; the change is persisted and forwarded to the
+ *     phone so its copy of the pack stays in sync.
+ *   - ScrollLayer detail view with ingredients and numbered instructions.
+ * Touch navigation is enabled so the touchscreen drives everything.
  */
 
 #include <pebble.h>
@@ -33,6 +43,15 @@
 #define AUTO_SYNC_MAX_RETRIES 2
 #define AUTO_SYNC_RETRY_MS 2500
 
+#define SEARCH_QUERY_MAX 24
+#define MENU_HEADER_HEIGHT 26
+
+/* Search keyboard rows: A-Z, then Space, Delete, Done. */
+#define SEARCH_KEYS_COUNT 29
+#define SEARCH_KEY_SPACE 26
+#define SEARCH_KEY_DELETE 27
+#define SEARCH_KEY_DONE 28
+
 /* Persistent storage layout (key/value Storage API). */
 #define KEY_FORMAT_VERSION 0u
 #define KEY_CHUNK_COUNT 1u
@@ -40,6 +59,11 @@
 #define STORAGE_FORMAT_VERSION 1
 #define STORE_CHUNK_SIZE 240u /* < PERSIST_DATA_MAX_LENGTH (256) */
 #define STORE_MAX_CHUNKS ((PACK_MAX_BYTES + STORE_CHUNK_SIZE - 1) / STORE_CHUNK_SIZE)
+
+/* Special menu entries (stored in s_order alongside recipe ordinals). */
+#define ENTRY_SEARCH 250u
+#define ENTRY_SYNC 251u
+#define ENTRY_EMPTY 252u
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -55,21 +79,56 @@ static int s_rx_len;
 static int s_rx_expect; /* next chunk index we expect */
 static bool s_syncing;
 
-/* Parsed recipe-name index for the menu. */
-static char s_names[MAX_RECIPES][PACK_NAME_MAX + 1];
-static int s_name_count;
+/* Sync session flags. */
+static bool s_auto_sync;        /* current sync is the launch-time auto-sync */
+static int s_auto_sync_retries; /* auto-sync retries used so far */
+
+/* Recipe index (rebuilt from the pack on load/sync/favorite change). */
+static char s_recipe_names[MAX_RECIPES][PACK_NAME_MAX + 1];
+static char s_recipe_cats[MAX_RECIPES][PACK_CATEGORY_MAX + 1];
+static uint8_t s_recipe_fav[MAX_RECIPES];
+static int s_recipe_count;
+
+/* Menu sections + display order. A recipe can appear twice (its category
+ * section and, when favorited, the Favorites section). */
+#define SECTION_HAS_HEADER 0x1u
+typedef struct {
+  char title[PACK_CATEGORY_MAX + 1];
+  uint8_t flags;
+  uint8_t start; /* index into s_order */
+  uint8_t count; /* entries in s_order[start .. start+count) */
+} Section;
+#define MAX_SECTIONS 70
+static Section s_sections[MAX_SECTIONS];
+static int s_section_count;
+static uint8_t s_order[MAX_RECIPES * 2 + 3];
+static int s_order_len;
+
+/* Rebuild scratch (static: keep the app-message stack small). */
+static uint8_t s_idx_scratch[MAX_RECIPES];
+static char s_cat_scratch[MAX_RECIPES][PACK_CATEGORY_MAX + 1];
+static int s_cat_scratch_count;
+
+/* Search mode. */
+static bool s_search_mode;
+static char s_search_query[SEARCH_QUERY_MAX + 1];
+static uint8_t s_search_matches[MAX_RECIPES];
+static int s_search_match_count;
+static char s_search_header[SEARCH_QUERY_MAX + 12];
 
 /* Parser scratch and detail-view buffers (static: keep stack use small). */
 static char s_line[PACK_LINE_MAX];
+static char s_cat_line[PACK_CATEGORY_MAX + 1];
 static char s_detail_name[PACK_NAME_MAX + 1];
 static char s_detail_text[DETAIL_TEXT_MAX + 1];
+static int s_detail_ordinal;
 
 /* List window. */
 static Window *s_list_window;
 static MenuLayer *s_menu;
 static TextLayer *s_overlay;
 
-/* Detail window (created per visit). */
+/* Detail window (created once, reused). */
 static Window *s_detail_window;
 static ScrollLayer *s_scroll;
 static TextLayer *s_detail_header;
@@ -79,10 +138,7 @@ static TextLayer *s_detail_body;
 static AppTimer *s_sync_timer;
 static AppTimer *s_overlay_timer;
 static AppTimer *s_retry_timer;
-
-/* Sync session flags. */
-static bool s_auto_sync;        /* current sync is the launch-time auto-sync */
-static int s_auto_sync_retries; /* auto-sync retries used so far */
+static AppTimer *s_detail_feedback_timer;
 
 /* ------------------------------------------------------------------ */
 /* Persistent storage                                                  */
@@ -173,34 +229,189 @@ static bool storage_load(void) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Name index                                                          */
+/* Recipe index + menu sections                                        */
 /* ------------------------------------------------------------------ */
+
+/* Case-insensitive string compare (strcasecmp is not guaranteed here). */
+static int ci_cmp(const char *a, const char *b) {
+  while (*a && *b) {
+    char ca = *a, cb = *b;
+    if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+    if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+    if (ca != cb) return ca < cb ? -1 : 1;
+    a++;
+    b++;
+  }
+  if (!*a && !*b) return 0;
+  return *a ? 1 : -1;
+}
+
+/* Case-insensitive substring search. */
+static bool ci_contains(const char *haystack, const char *needle) {
+  if (!*needle) return true;
+  size_t nlen = strlen(needle);
+  for (const char *h = haystack; *h; h++) {
+    size_t i = 0;
+    while (i < nlen && h[i] &&
+           ((h[i] >= 'A' && h[i] <= 'Z') ? (char)(h[i] + 32) : h[i]) ==
+               ((needle[i] >= 'A' && needle[i] <= 'Z')
+                    ? (char)(needle[i] + 32)
+                    : needle[i])) {
+      i++;
+    }
+    if (i == nlen) return true;
+  }
+  return false;
+}
+
+/* Insertion-sort recipe ordinals by (case-insensitive) name. */
+static void sort_indices_by_name(uint8_t *idx, int count) {
+  for (int i = 1; i < count; i++) {
+    uint8_t key = idx[i];
+    int j = i - 1;
+    while (j >= 0 &&
+           ci_cmp(s_recipe_names[idx[j]], s_recipe_names[key]) > 0) {
+      idx[j + 1] = idx[j];
+      j--;
+    }
+    idx[j + 1] = key;
+  }
+}
 
 typedef struct {
   int count;
-} NameIndexCtx;
+} RecipeCollectCtx;
 
-static void name_index_cb(const char *name, void *ctx) {
-  NameIndexCtx *c = (NameIndexCtx *)ctx;
-  if (c->count >= MAX_RECIPES) return;
-  strncpy(s_names[c->count], name, PACK_NAME_MAX);
-  s_names[c->count][PACK_NAME_MAX] = '\0';
+static void collect_recipe_cb(const char *name, const char *category,
+                              bool favorite, void *ctx) {
+  RecipeCollectCtx *c = (RecipeCollectCtx *)ctx;
+  int i = c->count;
+  if (i >= MAX_RECIPES) return;
+  strncpy(s_recipe_names[i], name, PACK_NAME_MAX);
+  s_recipe_names[i][PACK_NAME_MAX] = '\0';
+  strncpy(s_recipe_cats[i], category ? category : "", PACK_CATEGORY_MAX);
+  s_recipe_cats[i][PACK_CATEGORY_MAX] = '\0';
+  s_recipe_fav[i] = favorite ? 1 : 0;
   c->count++;
 }
 
-static void rebuild_name_index(void) {
-  NameIndexCtx ctx = {.count = 0};
+static void emit_section(const char *title, bool has_header,
+                         const uint8_t *idx, int count) {
+  int available = (int)sizeof(s_order) - s_order_len;
+  if (count > available) count = available;
+  if (count <= 0 || s_section_count >= MAX_SECTIONS) return;
+  Section *s = &s_sections[s_section_count];
+  strncpy(s->title, title, PACK_CATEGORY_MAX);
+  s->title[PACK_CATEGORY_MAX] = '\0';
+  s->flags = has_header ? SECTION_HAS_HEADER : 0;
+  s->start = (uint8_t)s_order_len;
+  for (int i = 0; i < count; i++) {
+    s_order[s_order_len++] = idx[i];
+  }
+  s->count = (uint8_t)count;
+  s_section_count++;
+}
+
+/* Favorites first, then categories (alphabetical), then "Other", then
+ * the headerless action section. */
+static void build_sections(void) {
+  s_section_count = 0;
+  s_order_len = 0;
+
+  /* Favorites (top folder), when any recipe is favorited. */
+  int n = 0;
+  for (int i = 0; i < s_recipe_count && n < MAX_RECIPES; i++) {
+    if (s_recipe_fav[i]) s_idx_scratch[n++] = (uint8_t)i;
+  }
+  if (n > 0) {
+    sort_indices_by_name(s_idx_scratch, n);
+    emit_section("Favorites", true, s_idx_scratch, n);
+  }
+
+  /* Distinct non-empty categories, sorted case-insensitively. */
+  s_cat_scratch_count = 0;
+  for (int i = 0; i < s_recipe_count; i++) {
+    if (s_recipe_cats[i][0] == '\0') continue;
+    bool seen = false;
+    for (int c = 0; c < s_cat_scratch_count; c++) {
+      if (ci_cmp(s_cat_scratch[c], s_recipe_cats[i]) == 0) {
+        seen = true;
+        break;
+      }
+    }
+    if (!seen && s_cat_scratch_count < MAX_RECIPES) {
+      strncpy(s_cat_scratch[s_cat_scratch_count], s_recipe_cats[i],
+              PACK_CATEGORY_MAX);
+      s_cat_scratch[s_cat_scratch_count][PACK_CATEGORY_MAX] = '\0';
+      s_cat_scratch_count++;
+    }
+  }
+  for (int i = 1; i < s_cat_scratch_count; i++) {
+    char key[PACK_CATEGORY_MAX + 1];
+    strcpy(key, s_cat_scratch[i]);
+    int j = i - 1;
+    while (j >= 0 && ci_cmp(s_cat_scratch[j], key) > 0) {
+      strcpy(s_cat_scratch[j + 1], s_cat_scratch[j]);
+      j--;
+    }
+    strcpy(s_cat_scratch[j + 1], key);
+  }
+
+  for (int c = 0; c < s_cat_scratch_count; c++) {
+    n = 0;
+    for (int i = 0; i < s_recipe_count && n < MAX_RECIPES; i++) {
+      if (ci_cmp(s_recipe_cats[i], s_cat_scratch[c]) == 0) {
+        s_idx_scratch[n++] = (uint8_t)i;
+      }
+    }
+    if (n > 0) {
+      sort_indices_by_name(s_idx_scratch, n);
+      emit_section(s_cat_scratch[c], true, s_idx_scratch, n);
+    }
+  }
+
+  /* Uncategorized recipes. */
+  n = 0;
+  for (int i = 0; i < s_recipe_count && n < MAX_RECIPES; i++) {
+    if (s_recipe_cats[i][0] == '\0') s_idx_scratch[n++] = (uint8_t)i;
+  }
+  if (n > 0) {
+    sort_indices_by_name(s_idx_scratch, n);
+    emit_section("Other", true, s_idx_scratch, n);
+  }
+
+  /* Action section (no header): empty-state hint when there are no
+   * recipes, then Search and Sync. */
+  if (s_order_len + 3 <= (int)sizeof(s_order) &&
+      s_section_count < MAX_SECTIONS) {
+    Section *s = &s_sections[s_section_count];
+    s->title[0] = '\0';
+    s->flags = 0;
+    s->start = (uint8_t)s_order_len;
+    if (s_recipe_count == 0) {
+      s_order[s_order_len++] = ENTRY_EMPTY;
+    }
+    s_order[s_order_len++] = ENTRY_SEARCH;
+    s_order[s_order_len++] = ENTRY_SYNC;
+    s->count = (uint8_t)(s_order_len - s->start);
+    s_section_count++;
+  }
+}
+
+static void rebuild_menu_index(void) {
+  RecipeCollectCtx ctx = {.count = 0};
   PackHandlers handlers = {
-      .recipe = name_index_cb,
+      .recipe = collect_recipe_cb,
       .ingredient = NULL,
       .step = NULL,
   };
-  pack_parse(s_pack, s_line, sizeof(s_line), &handlers, &ctx);
-  s_name_count = ctx.count;
+  pack_parse(s_pack, s_line, sizeof(s_line), &handlers, &ctx, s_cat_line);
+  s_recipe_count = ctx.count;
+  build_sections();
 }
 
 /* ------------------------------------------------------------------ */
-/* Overlay (sync status toast)                                         */
+/* Overlay (status toast)                                              */
 /* ------------------------------------------------------------------ */
 
 static void set_overlay(const char *text) {
@@ -351,7 +562,7 @@ static void finish_sync(void) {
   memcpy(s_pack, s_rx, (size_t)s_rx_len);
   s_pack[s_rx_len] = '\0';
   s_pack_len = s_rx_len;
-  rebuild_name_index();
+  rebuild_menu_index();
 
   s_syncing = false;
   reset_rx();
@@ -370,6 +581,56 @@ static void start_sync(const char *busy_text, bool is_auto) {
   reset_rx();
   set_overlay(busy_text);
   send_sync_request();
+}
+
+/* ------------------------------------------------------------------ */
+/* Favorites                                                           */
+/* ------------------------------------------------------------------ */
+
+/* Tell the phone about a favorite change so its copy of the pack stays
+ * in sync (best effort; the next full sync reconciles anything missed). */
+static void notify_favorite(const char *name, bool on) {
+  if (s_syncing) return;
+  DictionaryIterator *iter = NULL;
+  if (app_message_outbox_begin(&iter) != APP_MSG_OK || !iter) return;
+  dict_write_int32(iter, MESSAGE_KEY_FavoriteChanged, 1);
+  dict_write_cstring(iter, MESSAGE_KEY_FavName, name);
+  dict_write_int32(iter, MESSAGE_KEY_FavOn, on ? 1 : 0);
+  app_message_outbox_send();
+}
+
+/*
+ * Toggle a recipe's favorite via in-place pack text surgery (see
+ * pack_toggle_favorite), then persist and refresh. Works on a scratch
+ * copy first so a failed surgery never corrupts the committed pack.
+ * Returns 1 (now favorited), 0 (no longer), or -1 (failed).
+ */
+static int toggle_favorite(int ordinal) {
+  if (ordinal < 0 || ordinal >= s_recipe_count) return -1;
+  if (s_syncing) return -1;
+  if (s_pack_len + 2 > PACK_MAX_BYTES) return -1;
+
+  memcpy(s_rx, s_pack, (size_t)s_pack_len + 1);
+  int rx_len = s_pack_len;
+  int result = pack_toggle_favorite(s_rx, &rx_len, ordinal);
+  if (result < 0 ||
+      pack_count_recipes(s_rx, s_line, sizeof(s_line)) < 0) {
+    return -1;
+  }
+
+  char name[PACK_NAME_MAX + 1];
+  strncpy(name, s_recipe_names[ordinal], PACK_NAME_MAX);
+  name[PACK_NAME_MAX] = '\0';
+
+  memcpy(s_pack, s_rx, (size_t)rx_len + 1);
+  s_pack_len = rx_len;
+  if (!storage_save(s_pack, s_pack_len)) return -1;
+
+  rebuild_menu_index();
+  if (s_menu) menu_layer_reload_data(s_menu);
+  notify_favorite(name, result == 1);
+  APP_LOG(APP_LOG_LEVEL_INFO, "%s favorite: %s", result == 1 ? "Added" : "Removed", name);
+  return result;
 }
 
 /* ------------------------------------------------------------------ */
@@ -451,7 +712,7 @@ static void detail_background_update_proc(Layer *layer, GContext *ctx) {
 }
 
 typedef struct {
-  int target; /* 0-based recipe index to collect */
+  int target; /* 0-based recipe ordinal to collect */
   int seen;   /* recipes seen so far (1-based after increment) */
   bool found;
   bool steps_header_added;
@@ -489,7 +750,10 @@ static void detail_append_int(int value) {
   detail_append(digits);
 }
 
-static void detail_recipe_cb(const char *name, void *ctx) {
+static void detail_recipe_cb(const char *name, const char *category,
+                             bool favorite, void *ctx) {
+  (void)category;
+  (void)favorite;
   DetailCtx *d = (DetailCtx *)ctx;
   d->seen++;
   d->steps_header_added = false;
@@ -525,9 +789,9 @@ static void detail_step_cb(const char *text, void *ctx) {
   detail_append("\n");
 }
 
-static bool build_detail(int recipe_index) {
+static bool build_detail(int recipe_ordinal) {
   DetailCtx d = {
-      .target = recipe_index,
+      .target = recipe_ordinal,
       .seen = 0,
       .found = false,
       .steps_header_added = false,
@@ -538,7 +802,8 @@ static bool build_detail(int recipe_index) {
       .ingredient = detail_ingredient_cb,
       .step = detail_step_cb,
   };
-  if (!pack_parse(s_pack, s_line, sizeof(s_line), &handlers, &d)) {
+  if (!pack_parse(s_pack, s_line, sizeof(s_line), &handlers, &d,
+                  s_cat_line)) {
     return false;
   }
   return d.found;
@@ -648,18 +913,50 @@ static void detail_down_cb(ClickRecognizerRef recognizer, void *context) {
   detail_scroll_by(-48);
 }
 
+/* Temporary header feedback when toggling a favorite from the detail
+ * view (the list overlay would be hidden behind this window). */
+static void detail_feedback_restore_cb(void *context) {
+  s_detail_feedback_timer = NULL;
+  if (s_detail_header) text_layer_set_text(s_detail_header, s_detail_name);
+}
+
+static void detail_show_feedback(const char *message) {
+  if (!s_detail_header) return;
+  text_layer_set_text(s_detail_header, message); /* static literal */
+  if (s_detail_feedback_timer) app_timer_cancel(s_detail_feedback_timer);
+  s_detail_feedback_timer =
+      app_timer_register(1600, detail_feedback_restore_cb, NULL);
+}
+
+static void detail_favorite_long_cb(ClickRecognizerRef recognizer,
+                                    void *context) {
+  int result = toggle_favorite(s_detail_ordinal);
+  if (result == 1) {
+    detail_show_feedback("Favorited!");
+    vibes_short_pulse();
+  } else if (result == 0) {
+    detail_show_feedback("Removed");
+  } else {
+    detail_show_feedback("Update failed");
+  }
+}
+
 static void detail_click_config(void *context) {
   window_single_click_subscribe(BUTTON_ID_BACK, detail_back_cb);
   window_single_click_subscribe(BUTTON_ID_SELECT, detail_back_cb);
   window_single_click_subscribe(BUTTON_ID_UP, detail_up_cb);
   window_single_click_subscribe(BUTTON_ID_DOWN, detail_down_cb);
+  /* Long-press SELECT (system default ~500 ms) toggles the favorite. */
+  window_long_click_subscribe(BUTTON_ID_SELECT, 0, detail_favorite_long_cb,
+                              NULL);
 }
 
-static void open_detail(int recipe_index) {
-  if (!build_detail(recipe_index)) {
-    APP_LOG(APP_LOG_LEVEL_WARNING, "recipe %d not found", recipe_index);
+static void open_detail(int recipe_ordinal) {
+  if (!build_detail(recipe_ordinal)) {
+    APP_LOG(APP_LOG_LEVEL_WARNING, "recipe %d not found", recipe_ordinal);
     return;
   }
+  s_detail_ordinal = recipe_ordinal;
   /* The detail window is created once and reused; its layers are rebuilt
    * per visit by detail_apply_content() (see the appear handler). */
   if (!s_detail_window) {
@@ -676,43 +973,233 @@ static void open_detail(int recipe_index) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Search mode                                                         */
+/* ------------------------------------------------------------------ */
+
+static const char *const k_search_keys[SEARCH_KEYS_COUNT] = {
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
+    "Space", "Delete", "Done",
+};
+
+static void update_search_header(void) {
+  if (s_search_query[0] == '\0') {
+    strcpy(s_search_header, "Search");
+  } else {
+    strcpy(s_search_header, "Search: ");
+    strcat(s_search_header, s_search_query);
+  }
+}
+
+static void rebuild_search_matches(void) {
+  s_search_match_count = 0;
+  for (int i = 0; i < s_recipe_count && s_search_match_count < MAX_RECIPES;
+       i++) {
+    if (s_search_query[0] == '\0' ||
+        ci_contains(s_recipe_names[i], s_search_query) ||
+        ci_contains(s_recipe_cats[i], s_search_query)) {
+      s_search_matches[s_search_match_count++] = (uint8_t)i;
+    }
+  }
+}
+
+static void exit_search_mode(void) {
+  s_search_mode = false;
+  s_search_query[0] = '\0';
+  if (s_menu) menu_layer_reload_data(s_menu);
+}
+
+static void enter_search_mode(void) {
+  s_search_mode = true;
+  s_search_query[0] = '\0';
+  update_search_header();
+  rebuild_search_matches();
+  if (s_menu) {
+    menu_layer_reload_data(s_menu);
+    menu_layer_set_selected_index(s_menu,
+                                  (MenuIndex){.section = 0, .row = 0},
+                                  MenuRowAlignTop, false);
+  }
+}
+
+static void handle_search_key(uint16_t row) {
+  if (row == SEARCH_KEY_DONE) {
+    exit_search_mode();
+    return;
+  }
+  size_t qlen = strlen(s_search_query);
+  if (row == SEARCH_KEY_DELETE) {
+    if (qlen > 0) s_search_query[qlen - 1] = '\0';
+  } else if (row == SEARCH_KEY_SPACE) {
+    if (qlen < SEARCH_QUERY_MAX) {
+      s_search_query[qlen] = ' ';
+      s_search_query[qlen + 1] = '\0';
+    }
+  } else if (row < 26) {
+    if (qlen < SEARCH_QUERY_MAX) {
+      s_search_query[qlen] = (char)('A' + row);
+      s_search_query[qlen + 1] = '\0';
+    }
+  } else {
+    return;
+  }
+  update_search_header();
+  rebuild_search_matches();
+  if (s_menu) {
+    menu_layer_reload_data(s_menu);
+    /* Keep the selection on the key that was just pressed. */
+    menu_layer_set_selected_index(s_menu,
+                                  (MenuIndex){.section = 1, .row = row},
+                                  MenuRowAlignCenter, false);
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* List window (MenuLayer)                                             */
 /* ------------------------------------------------------------------ */
+
+static uint16_t menu_get_num_sections(MenuLayer *menu, void *data) {
+  (void)menu;
+  (void)data;
+  return s_search_mode ? 2 : (uint16_t)s_section_count;
+}
 
 static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index,
                                   void *data) {
   (void)menu;
-  (void)section_index;
-  uint16_t rows = (uint16_t)(s_name_count > 0 ? s_name_count : 1);
-  return rows + 1; /* plus the sync row */
+  (void)data;
+  if (s_search_mode) {
+    if (section_index == 0) {
+      /* Results, or a single "No matches" row. */
+      return s_search_match_count > 0 ? (uint16_t)s_search_match_count : 1;
+    }
+    return SEARCH_KEYS_COUNT;
+  }
+  if (section_index < (uint16_t)s_section_count) {
+    return s_sections[section_index].count;
+  }
+  return 0;
+}
+
+static int16_t menu_get_header_height(MenuLayer *menu, uint16_t section_index,
+                                      void *data) {
+  (void)menu;
+  (void)data;
+  if (s_search_mode) return MENU_HEADER_HEIGHT;
+  if (section_index < (uint16_t)s_section_count &&
+      (s_sections[section_index].flags & SECTION_HAS_HEADER)) {
+    return MENU_HEADER_HEIGHT;
+  }
+  return 0;
+}
+
+static void menu_draw_header(GContext *ctx, const Layer *cell_layer,
+                             uint16_t section_index, void *data) {
+  (void)data;
+  GRect bounds = layer_get_bounds(cell_layer);
+  graphics_context_set_fill_color(ctx, GColorLightGray);
+  graphics_fill_rect(ctx, bounds, 0, GCornerNone);
+  graphics_context_set_text_color(ctx, GColorBlack);
+
+  const char *title = "";
+  if (s_search_mode) {
+    title = (section_index == 0) ? s_search_header : "Type a letter";
+  } else if (section_index < (uint16_t)s_section_count) {
+    title = s_sections[section_index].title;
+  }
+  graphics_draw_text(ctx, title,
+                     fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), bounds,
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                     NULL);
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer,
                           MenuIndex *cell_index, void *data) {
+  uint16_t section = cell_index->section;
   uint16_t row = cell_index->row;
-  if (s_name_count == 0) {
-    if (row == 0) {
-      menu_cell_basic_draw(ctx, cell_layer, "No recipes yet",
-                           "Sync from your phone", NULL);
-    } else {
-      menu_cell_basic_draw(ctx, cell_layer, "Sync from phone", NULL, NULL);
+
+  if (s_search_mode) {
+    if (section == 0) {
+      if (s_search_match_count == 0) {
+        menu_cell_basic_draw(ctx, cell_layer, "No matches", NULL, NULL);
+      } else {
+        menu_cell_basic_draw(ctx, cell_layer,
+                             s_recipe_names[s_search_matches[row]], NULL, NULL);
+      }
+      return;
+    }
+    if (section == 1 && row < SEARCH_KEYS_COUNT) {
+      menu_cell_basic_draw(ctx, cell_layer, k_search_keys[row], NULL, NULL);
     }
     return;
   }
-  if (row < (uint16_t)s_name_count) {
-    menu_cell_basic_draw(ctx, cell_layer, s_names[row], NULL, NULL);
-  } else {
+
+  if (section >= (uint16_t)s_section_count) return;
+  const Section *s = &s_sections[section];
+  if (row >= s->count) return;
+  uint8_t entry = s_order[s->start + row];
+  if (entry < MAX_RECIPES) {
+    menu_cell_basic_draw(ctx, cell_layer, s_recipe_names[entry], NULL, NULL);
+  } else if (entry == ENTRY_SEARCH) {
+    menu_cell_basic_draw(ctx, cell_layer, "Search...", NULL, NULL);
+  } else if (entry == ENTRY_SYNC) {
     menu_cell_basic_draw(ctx, cell_layer, "Sync from phone", NULL, NULL);
+  } else if (entry == ENTRY_EMPTY) {
+    menu_cell_basic_draw(ctx, cell_layer, "No recipes yet",
+                         "Sync from your phone", NULL);
   }
 }
 
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
                               void *data) {
+  uint16_t section = cell_index->section;
   uint16_t row = cell_index->row;
-  if (s_name_count > 0 && row < (uint16_t)s_name_count) {
-    open_detail((int)row);
-  } else {
+
+  if (s_search_mode) {
+    if (section == 0) {
+      if (s_search_match_count > 0 && row < (uint16_t)s_search_match_count) {
+        open_detail((int)s_search_matches[row]);
+      }
+    } else if (section == 1 && row < SEARCH_KEYS_COUNT) {
+      handle_search_key(row);
+    }
+    return;
+  }
+
+  if (section >= (uint16_t)s_section_count) return;
+  const Section *s = &s_sections[section];
+  if (row >= s->count) return;
+  uint8_t entry = s_order[s->start + row];
+  if (entry < MAX_RECIPES) {
+    open_detail((int)entry);
+  } else if (entry == ENTRY_SEARCH) {
+    enter_search_mode();
+  } else if (entry == ENTRY_SYNC) {
     start_sync("Syncing recipes...", false);
+  } else if (entry == ENTRY_EMPTY) {
+    start_sync("Loading recipes...", false);
+  }
+}
+
+static void menu_select_long_click(MenuLayer *menu, MenuIndex *cell_index,
+                                   void *data) {
+  if (s_search_mode) return; /* toggle favorites from the detail view */
+  uint16_t section = cell_index->section;
+  uint16_t row = cell_index->row;
+  if (section >= (uint16_t)s_section_count) return;
+  const Section *s = &s_sections[section];
+  if (row >= s->count) return;
+  uint8_t entry = s_order[s->start + row];
+  if (entry >= MAX_RECIPES) return;
+
+  int result = toggle_favorite((int)entry);
+  if (result == 1) {
+    show_overlay_temporary("Added to favorites");
+    vibes_short_pulse();
+  } else if (result == 0) {
+    show_overlay_temporary("Removed from favorites");
+  } else {
+    show_overlay_temporary("Could not update favorite");
   }
 }
 
@@ -723,16 +1210,20 @@ static void list_window_load(Window *window) {
   s_menu = menu_layer_create(bounds);
   if (s_menu) {
     MenuLayerCallbacks callbacks = {
+        .get_num_sections = menu_get_num_sections,
         .get_num_rows = menu_get_num_rows,
+        .get_header_height = menu_get_header_height,
+        .draw_header = menu_draw_header,
         .draw_row = menu_draw_row,
         .select_click = menu_select_click,
+        .select_long_click = menu_select_long_click,
     };
     menu_layer_set_callbacks(s_menu, NULL, callbacks);
     menu_layer_set_click_config_onto_window(s_menu, window);
     layer_add_child(root, menu_layer_get_layer(s_menu));
   }
 
-  /* Sync-status toast, centered, hidden until needed. */
+  /* Status toast, centered, hidden until needed. */
   s_overlay = text_layer_create(
       GRect(8, bounds.size.h / 2 - 22, bounds.size.w - 16, 44));
   if (s_overlay) {
@@ -765,8 +1256,8 @@ static void prv_init(void) {
   app_touch_navigation_enable(true);
 
   if (storage_load()) {
-    rebuild_name_index();
-    APP_LOG(APP_LOG_LEVEL_INFO, "loaded %d stored recipes", s_name_count);
+    rebuild_menu_index();
+    APP_LOG(APP_LOG_LEVEL_INFO, "loaded %d stored recipes", s_recipe_count);
   }
 
   /* Register callbacks before opening, so nothing is NACK'd early.
@@ -793,8 +1284,15 @@ static void prv_init(void) {
   /* First run (or wiped storage): try to pull the starter library from
    * the phone right away. A single outbound message - the phone paces
    * its chunk replies. Retries cover a slow JS start-up. */
-  if (s_name_count == 0) {
+  if (s_recipe_count == 0) {
     start_sync("Loading recipes...", true);
+  } else if (strncmp(s_pack, "JIGGER1", 7) == 0) {
+    /* Stored pack predates categories/favorites (v1.0/v1.1); refresh it
+     * from the phone once so the upgrade is seamless. The phone's pack
+     * is the source of truth, and favorite changes are forwarded to it,
+     * so nothing is lost. If the phone is unreachable the old pack
+     * keeps working. */
+    start_sync("Updating recipes...", true);
   }
 }
 
@@ -806,6 +1304,10 @@ static void prv_deinit(void) {
   if (s_overlay_timer) {
     app_timer_cancel(s_overlay_timer);
     s_overlay_timer = NULL;
+  }
+  if (s_detail_feedback_timer) {
+    app_timer_cancel(s_detail_feedback_timer);
+    s_detail_feedback_timer = NULL;
   }
   cancel_retry_timer();
   /* window_stack_pop() does not destroy windows; the app owns them. */
@@ -821,7 +1323,7 @@ static void prv_deinit(void) {
 
 int main(void) {
   prv_init();
-  APP_LOG(APP_LOG_LEVEL_INFO, "Jigger up: %d recipes stored", s_name_count);
+  APP_LOG(APP_LOG_LEVEL_INFO, "Jigger up: %d recipes stored", s_recipe_count);
   app_event_loop();
   prv_deinit();
 }

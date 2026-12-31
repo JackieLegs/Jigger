@@ -91,11 +91,56 @@ Pebble.addEventListener('ready', function () {
   log('ready; ' + currentRecipes().length + ' recipes available');
 });
 
+/*
+ * The watch toggled a favorite. Fold the change into the phone-side pack
+ * so the next sync keeps it. If the user never imported anything (the
+ * starter library is still bundled-only), materialise it into
+ * localStorage first so the favorite has somewhere to live.
+ */
+function applyFavorite(name, on) {
+  var recipes;
+  var stored = getStoredRecipes();
+  if (stored) {
+    recipes = stored;
+  } else {
+    recipes = starterRecipes.map(function (r) {
+      return pack.normalizeRecipe(r, 0).recipe;
+    });
+  }
+  var found = false;
+  for (var i = 0; i < recipes.length; i++) {
+    if (recipes[i].name === name) {
+      recipes[i].favorite = on;
+      found = true;
+    }
+  }
+  if (!found) {
+    log('favorite update for unknown recipe: ' + name);
+    return;
+  }
+  try {
+    localStorage.setItem(
+      LS_PACK_KEY,
+      JSON.stringify({ version: 1, recipes: recipes })
+    );
+    log((on ? 'Favorited' : 'Unfavorited') + ' ' + name);
+  } catch (e) {
+    log('favorite update: localStorage write failed: ' + e);
+  }
+}
+
 Pebble.addEventListener('appmessage', function (e) {
   var payload = (e && e.payload) || {};
   if (payload.RequestRecipes !== undefined && payload.RequestRecipes !== null) {
     log('watch requested recipes');
     sendPack();
+  }
+  if (payload.FavoriteChanged !== undefined && payload.FavoriteChanged !== null) {
+    var name = payload.FavName;
+    var on = payload.FavOn === 1 || payload.FavOn === true;
+    if (typeof name === 'string' && name.length > 0) {
+      applyFavorite(name, on);
+    }
   }
 });
 

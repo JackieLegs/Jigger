@@ -53,6 +53,8 @@
   button.danger { color: var(--danger); border-color: #5a3a3a; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
   .row button { flex: 1 1 auto; }
+  .checkline { display: flex; align-items: center; gap: 8px; color: var(--text); margin-top: 12px; }
+  .checkline input { width: 20px; height: 20px; accent-color: var(--accent); }
   ul#recipe-list { list-style: none; margin: 0; padding: 0; }
   ul#recipe-list li {
     display: flex; align-items: center; gap: 8px;
@@ -102,6 +104,9 @@
     <h2 id="editor-title">Add recipe</h2>
     <label for="ed-name">Name</label>
     <input id="ed-name" type="text" placeholder="Old Fashioned" autocomplete="off">
+    <label for="ed-category">Category <span class="note">(optional — groups recipes into folders)</span></label>
+    <input id="ed-category" type="text" placeholder="e.g. Classics" autocomplete="off">
+    <label class="checkline" for="ed-favorite"><input id="ed-favorite" type="checkbox"> Favorite (shows in the Favorites folder)</label>
     <label for="ed-ingredients">Ingredients — one per line</label>
     <textarea id="ed-ingredients" rows="5" placeholder="2 oz bourbon&#10;1 sugar cube&#10;2 dashes Angostura bitters"></textarea>
     <label for="ed-steps">Instructions — one step per line</label>
@@ -152,6 +157,7 @@
   var listEl = $('recipe-list'), countEl = $('recipe-count'), emptyEl = $('empty-note');
   var editorEl = $('editor'), editorTitle = $('editor-title'), editorErrors = $('editor-errors');
   var nameEl = $('ed-name'), ingEl = $('ed-ingredients'), stepsEl = $('ed-steps');
+  var catEl = $('ed-category'), favEl = $('ed-favorite');
   var importErrors = $('import-errors'), exportOut = $('export-out'), importText = $('import-text');
   var saveErrors = $('save-errors'), saveOk = $('save-ok');
 
@@ -183,10 +189,11 @@
 
       var name = document.createElement('div');
       name.className = 'name';
-      name.textContent = r.name;
+      name.textContent = (r.favorite ? '★ ' : '') + r.name;
       var meta = document.createElement('div');
       meta.className = 'meta';
-      meta.textContent = r.ingredients.length + ' ing · ' + r.steps.length + ' steps';
+      meta.textContent = (r.category ? r.category + ' · ' : '') +
+        r.ingredients.length + ' ing · ' + r.steps.length + ' steps';
       var textWrap = document.createElement('div');
       textWrap.style.flex = '1';
       textWrap.style.minWidth = '0';
@@ -246,11 +253,15 @@
       var r = state.recipes[index];
       editorTitle.textContent = 'Edit recipe';
       nameEl.value = r.name;
+      catEl.value = r.category || '';
+      favEl.checked = r.favorite === true;
       ingEl.value = r.ingredients.join('\n');
       stepsEl.value = r.steps.join('\n');
     } else {
       editorTitle.textContent = 'Add recipe';
       nameEl.value = '';
+      catEl.value = '';
+      favEl.checked = false;
       ingEl.value = '';
       stepsEl.value = '';
     }
@@ -267,6 +278,8 @@
   function saveRecipeFromEditor() {
     var candidate = {
       name: nameEl.value,
+      category: catEl.value,
+      favorite: favEl.checked,
       ingredients: linesFrom(ingEl),
       steps: linesFrom(stepsEl)
     };

@@ -1,9 +1,10 @@
 /*
- * Host debug tool: read a JIGGER1 pack from stdin, print parsed events.
+ * Host debug tool: read a JIGGER1/JIGGER2 pack from stdin, print parsed
+ * events.
  *
- *   R|name    recipe
- *   I|text    ingredient
- *   S|text    instruction step
+ *   R|name|category|favorite   recipe (category "" and favorite 0 when plain)
+ *   I|text                     ingredient
+ *   S|text                     instruction step
  *
  * Used by tools/run-c-tests.sh to verify that the PebbleKit JS
  * serializer and the C parser agree on the wire format.
@@ -14,9 +15,10 @@
 
 #include "pack.h"
 
-static void print_recipe(const char *name, void *ctx) {
+static void print_recipe(const char *name, const char *category,
+                         bool favorite, void *ctx) {
   (void)ctx;
-  printf("R|%s\n", name);
+  printf("R|%s|%s|%d\n", name, category, favorite ? 1 : 0);
 }
 static void print_ingredient(const char *text, void *ctx) {
   (void)ctx;
@@ -53,12 +55,14 @@ int main(void) {
   text[len] = '\0';
 
   static char scratch[PACK_LINE_MAX];
+  static char category_scratch[PACK_CATEGORY_MAX + 1];
   PackHandlers handlers = {
       .recipe = print_recipe,
       .ingredient = print_ingredient,
       .step = print_step,
   };
-  if (!pack_parse(text, scratch, sizeof(scratch), &handlers, NULL)) {
+  if (!pack_parse(text, scratch, sizeof(scratch), &handlers, NULL,
+                  category_scratch)) {
     fprintf(stderr, "PARSE ERROR\n");
     return 1;
   }

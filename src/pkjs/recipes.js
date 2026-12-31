@@ -15,6 +15,7 @@
 module.exports = [
   {
     name: 'Old Fashioned',
+    category: 'Classics',
     ingredients: [
       '2 oz bourbon',
       '1 sugar cube',
@@ -29,6 +30,7 @@ module.exports = [
   },
   {
     name: 'Daiquiri',
+    category: 'Classics',
     ingredients: [
       '2 oz white rum',
       '1 oz fresh lime juice',
@@ -42,6 +44,7 @@ module.exports = [
   },
   {
     name: 'Margarita',
+    category: 'Classics',
     ingredients: [
       '2 oz blanco tequila',
       '1 oz fresh lime juice',
@@ -56,6 +59,7 @@ module.exports = [
   },
   {
     name: 'Negroni',
+    category: 'Classics',
     ingredients: [
       '1 oz gin',
       '1 oz Campari',
@@ -69,6 +73,7 @@ module.exports = [
   },
   {
     name: 'Manhattan',
+    category: 'Classics',
     ingredients: [
       '2 oz rye whiskey',
       '1 oz sweet vermouth',
@@ -82,6 +87,7 @@ module.exports = [
   },
   {
     name: 'Moscow Mule',
+    category: 'Long Drinks',
     ingredients: [
       '2 oz vodka',
       '0.5 oz fresh lime juice',
@@ -96,6 +102,7 @@ module.exports = [
   },
   {
     name: 'Mojito',
+    category: 'Long Drinks',
     ingredients: [
       '2 oz white rum',
       '0.75 oz fresh lime juice',
@@ -111,6 +118,7 @@ module.exports = [
   },
   {
     name: 'Whiskey Sour',
+    category: 'Classics',
     ingredients: [
       '2 oz bourbon',
       '0.75 oz fresh lemon juice',
@@ -126,6 +134,7 @@ module.exports = [
   },
   {
     name: 'Cosmopolitan',
+    category: 'Classics',
     ingredients: [
       '1.5 oz citron vodka',
       '1 oz orange liqueur (triple sec)',
@@ -140,6 +149,7 @@ module.exports = [
   },
   {
     name: 'Mai Tai',
+    category: 'Long Drinks',
     ingredients: [
       '1 oz aged Jamaican rum',
       '1 oz white rum',
@@ -155,6 +165,7 @@ module.exports = [
   },
   {
     name: "Dark 'n' Stormy",
+    category: "Long Drinks",
     ingredients: [
       '2 oz dark rum',
       '4 oz ginger beer',
@@ -168,6 +179,7 @@ module.exports = [
   },
   {
     name: 'Martini',
+    category: 'Classics',
     ingredients: [
       '2.5 oz gin',
       '0.5 oz dry vermouth',
