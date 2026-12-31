@@ -20,8 +20,10 @@
 name: publish
 
 on:
-  push:
-    tags: ["v*"]
+  # Manual for now: v1 publishes locally with `pebble publish` (the repo's
+  # OIDC trust with appstore-api.repebble.com is not set up yet). Switch
+  # back to a tag trigger once store publishing from CI is wanted.
+  workflow_dispatch:
 
 permissions:
   contents: read
