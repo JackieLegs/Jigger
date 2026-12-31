@@ -11,6 +11,11 @@ cc -std=c99 -Wall -Wextra -Werror -Isrc/c \
   tests/test_pack.c src/c/pack.c -o build-host/test_pack
 ./build-host/test_pack
 
+echo "== C keyboard geometry unit tests =="
+cc -std=c99 -Wall -Wextra -Werror -Isrc/c \
+  tests/test_kbgeom.c src/c/kbgeom.c -o build-host/test_kbgeom
+./build-host/test_kbgeom
+
 echo "== packdump tool =="
 cc -std=c99 -Wall -Wextra -Werror -Isrc/c \
   tools/packdump.c src/c/pack.c -o build-host/packdump

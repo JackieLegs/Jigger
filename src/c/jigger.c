@@ -17,10 +17,11 @@
  *     never mean one long scroll.
  *   - Folder view: tapping a folder pushes a window listing that
  *     folder's recipes (folder title as the section header).
- *   - Search: a pinned search bar shows the typed query; an on-screen
- *     letter keyboard (A-Z, Space, Delete, Done) feeds a case-insensitive
- *     substring filter over names and categories. Results appear only
- *     once the user has typed something.
+ *   - Search: its own window with a QWERTY touch keyboard (key engine
+ *     adapted from TomBolger's PebbleMaps keyboard): a search bar shows
+ *     the typed query, results filter live by name or category and
+ *     appear only once you have typed. BACK taps act as backspace; a
+ *     long BACK press (or Done/SELECT) leaves search.
  *   - Favorites: long-press a recipe (folder or search results) or
  *     long-press SELECT (detail) to toggle; persisted and forwarded to
  *     the phone so its copy of the pack stays in sync.
@@ -31,6 +32,7 @@
 #include <pebble.h>
 
 #include "pack.h"
+#include "kbgeom.h"
 
 /* ------------------------------------------------------------------ */
 /* Limits                                                              */
@@ -49,15 +51,18 @@
 
 #define SEARCH_QUERY_MAX 24
 #define MENU_HEADER_HEIGHT 26
-/* Pinned search bar (overlay) and the spacer header that keeps the
- * first result row from hiding underneath it. */
-#define SEARCH_BAR_HEIGHT 30
 
-/* Search keyboard rows: A-Z, then Space, Delete, Done. */
-#define SEARCH_KEYS_COUNT 29
-#define SEARCH_KEY_SPACE 26
-#define SEARCH_KEY_DELETE 27
-#define SEARCH_KEY_DONE 28
+/* QWERTY search keyboard (key engine adapted from TomBolger's PebbleMaps
+ * keyboard, itself adapted from Pebblegram's pgkb): keys sit on a 20-unit
+ * grid, taps go to the nearest key in the row (no dead zones), keys
+ * commit on lift-off so you can slide to the right one, delete repeats
+ * while held, and a preview bubble follows the finger. Key geometry and
+ * hit testing live in the host-tested kbgeom module (src/c/kbgeom.c). */
+#define KB_BAR_H 28
+#define KB_RESULT_ROW_H 24
+#define KB_MAX_RESULT_ROWS 3 /* tappable rows; the next row is the "+N more" hint */
+#define KB_DELETE_REPEAT_DELAY_MS 450
+#define KB_DELETE_REPEAT_MS 90
 
 /* Persistent storage layout (key/value Storage API). */
 #define KEY_FORMAT_VERSION 0u
@@ -118,12 +123,6 @@ static uint8_t s_idx_scratch[MAX_RECIPES];
 static char s_cat_scratch[MAX_RECIPES][PACK_CATEGORY_MAX + 1];
 static int s_cat_scratch_count;
 
-/* Search mode. */
-static bool s_search_mode;
-static char s_search_query[SEARCH_QUERY_MAX + 1];
-static uint8_t s_search_matches[MAX_RECIPES];
-static int s_search_match_count;
-
 /* Parser scratch and detail-view buffers (static: keep stack use small). */
 static char s_line[PACK_LINE_MAX];
 static char s_cat_line[PACK_CATEGORY_MAX + 1];
@@ -135,7 +134,6 @@ static int s_detail_ordinal;
 static Window *s_list_window;
 static MenuLayer *s_menu;
 static TextLayer *s_overlay;
-static TextLayer *s_search_bar; /* pinned search bar (search mode only) */
 
 /* Status overlay bookkeeping (list and folder windows share one timer). */
 static TextLayer *s_overlay_target;
@@ -1177,27 +1175,25 @@ static void open_folder(int folder_index) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Search mode                                                         */
+/* Search window: QWERTY keyboard + live results                       */
+/*                                                                     */
+/* Its own window (like PebbleMaps' keyboard window) so the click      */
+/* config is ours: BACK taps act as backspace, and with an empty       */
+/* query they leave search for the main menu (the system owns BACK     */
+/* long-press; apps cannot override it). Keys are touch-driven custom  */
+/* layers (no MenuLayer), so touch navigation is switched off while    */
+/* the window is shown.                                                */
 /* ------------------------------------------------------------------ */
 
-static const char *const k_search_keys[SEARCH_KEYS_COUNT] = {
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z",
-    "Space", "Delete", "Done",
-};
-
-/* The pinned search bar shows the query (or a placeholder) and stays
- * visible wherever the keyboard is scrolled. */
-static void update_search_bar(void) {
-  if (!s_search_bar) return;
-  if (s_search_query[0] != '\0') {
-    text_layer_set_text_color(s_search_bar, GColorBlack);
-    text_layer_set_text(s_search_bar, s_search_query); /* static buffer */
-  } else {
-    text_layer_set_text_color(s_search_bar, GColorDarkGray);
-    text_layer_set_text(s_search_bar, "Search recipes...");
-  }
-}
+static Window *s_search_window;
+static Layer *s_search_layer;
+static char s_search_query[SEARCH_QUERY_MAX + 1];
+static uint8_t s_search_matches[MAX_RECIPES];
+static int s_search_match_count;
+static bool s_kb_press_active; /* finger is on a key */
+static KbKeyHit s_kb_pressed;
+static int s_kb_result_pressed; /* finger is on a result row (-1 = none) */
+static AppTimer *s_kb_repeat_timer;
 
 /* Results appear only once the user has typed something. */
 static void rebuild_search_matches(void) {
@@ -1212,61 +1208,505 @@ static void rebuild_search_matches(void) {
   }
 }
 
-static void exit_search_mode(void) {
-  s_search_mode = false;
-  s_search_query[0] = '\0';
-  if (s_search_bar) {
-    layer_set_hidden(text_layer_get_layer(s_search_bar), true);
-  }
-  if (s_menu) menu_layer_reload_data(s_menu);
+static void kb_dirty(void) {
+  if (s_search_layer) layer_mark_dirty(s_search_layer);
 }
 
-static void enter_search_mode(void) {
-  s_search_mode = true;
-  s_search_query[0] = '\0';
-  update_search_bar();
-  if (s_search_bar) {
-    layer_set_hidden(text_layer_get_layer(s_search_bar), false);
+static bool kb_hit_equal(KbKeyHit a, KbKeyHit b) {
+  return a.kind == b.kind && a.row == b.row && a.index == b.index;
+}
+
+/* --- Layout ---------------------------------------------------------- */
+/* Search bar at the top, key panel docked at the bottom, results in
+ * between. */
+static GRect kb_bar_rect(GRect b) {
+  return GRect(6, 6, b.size.w - 12, KB_BAR_H);
+}
+
+static GRect kb_panel_rect(GRect b) {
+  int top = kbgeom_panel_top(b.size.h);
+  return GRect(0, top, b.size.w, b.size.h - top);
+}
+
+/* Key geometry (the 20-unit grid, key layout, hit testing) lives in the
+ * host-tested kbgeom module; the wrappers below adapt it to GRect. */
+
+/* Key rectangle for drawing; kbgeom works in plain ints. */
+static GRect kb_key_rect(GRect b, int row, int index) {
+  KbRect kr = kbgeom_key_rect(b.size.w, b.size.h, row, index);
+  return GRect(kr.x, kr.y, kr.w, kr.h);
+}
+
+/* Nearest key in the touched row (no dead zones). */
+static KbKeyHit kb_hit_test(GRect b, GPoint p) {
+  return kbgeom_hit_test(b.size.w, b.size.h, p.x, p.y);
+}
+
+static int kb_results_top(GRect b) {
+  GRect br = kb_bar_rect(b);
+  return br.origin.y + br.size.h + 4;
+}
+
+static GRect kb_result_rect(GRect b, int i) {
+  return GRect(6, kb_results_top(b) + i * KB_RESULT_ROW_H, b.size.w - 12,
+               KB_RESULT_ROW_H - 2);
+}
+
+static int kb_result_rows_fit(GRect b) {
+  int avail = kb_panel_rect(b).origin.y - 4 - kb_results_top(b);
+  int n = avail / KB_RESULT_ROW_H;
+  return n < 0 ? 0 : n;
+}
+
+/* Tappable result rows (the row after them is the "+N more" hint). */
+static int kb_results_visible(GRect b) {
+  int n = kb_result_rows_fit(b);
+  if (n > KB_MAX_RESULT_ROWS) n = KB_MAX_RESULT_ROWS;
+  if (s_search_match_count < n) n = s_search_match_count;
+  return n;
+}
+
+static int kb_result_at(GRect b, GPoint p) {
+  int n = kb_results_visible(b);
+  for (int i = 0; i < n; i++) {
+    GRect r = kb_result_rect(b, i);
+    if (grect_contains_point(&r, &p)) return i;
   }
+  return -1;
+}
+
+/* --- Typing ----------------------------------------------------------- */
+
+static void kb_delete(void) {
+  size_t n = strlen(s_search_query);
+  if (!n) return;
+  s_search_query[n - 1] = '\0';
   rebuild_search_matches();
-  if (s_menu) {
-    menu_layer_reload_data(s_menu);
-    menu_layer_set_selected_index(s_menu,
-                                  (MenuIndex){.section = 0, .row = 0},
-                                  MenuRowAlignTop, false);
-  }
+  kb_dirty();
 }
 
-static void handle_search_key(uint16_t row) {
-  if (row == SEARCH_KEY_DONE) {
-    exit_search_mode();
+static void kb_append(char ch) {
+  size_t n = strlen(s_search_query);
+  if (n + 2 > sizeof(s_search_query)) {
+    vibes_short_pulse();
     return;
   }
-  size_t qlen = strlen(s_search_query);
-  if (row == SEARCH_KEY_DELETE) {
-    if (qlen > 0) s_search_query[qlen - 1] = '\0';
-  } else if (row == SEARCH_KEY_SPACE) {
-    if (qlen < SEARCH_QUERY_MAX) {
-      s_search_query[qlen] = ' ';
-      s_search_query[qlen + 1] = '\0';
+  s_search_query[n] = ch;
+  s_search_query[n + 1] = '\0';
+  rebuild_search_matches();
+  kb_dirty();
+}
+
+static void kb_cancel_repeat(void) {
+  if (s_kb_repeat_timer) {
+    app_timer_cancel(s_kb_repeat_timer);
+    s_kb_repeat_timer = NULL;
+  }
+}
+
+static void kb_repeat_cb(void *data) {
+  s_kb_repeat_timer = NULL;
+  if (!s_kb_press_active || s_kb_pressed.kind != KbKeyDelete ||
+      !s_search_query[0]) {
+    return;
+  }
+  kb_delete();
+  s_kb_repeat_timer = app_timer_register(KB_DELETE_REPEAT_MS, kb_repeat_cb,
+                                         NULL);
+}
+
+static void kb_reset_press(void) {
+  kb_cancel_repeat();
+  s_kb_press_active = false;
+  s_kb_pressed = (KbKeyHit){KbKeyNone, 0, -1, -1};
+  s_kb_result_pressed = -1;
+}
+
+static void kb_exit_search(void) { window_stack_pop(true); }
+
+static void kb_activate(KbKeyHit hit) {
+  switch (hit.kind) {
+    case KbKeyChar:
+      kb_append(hit.ch);
+      break;
+    case KbKeySpace: {
+      size_t n = strlen(s_search_query);
+      if (n && s_search_query[n - 1] != ' ' &&
+          n + 2 <= sizeof(s_search_query)) {
+        s_search_query[n] = ' ';
+        s_search_query[n + 1] = '\0';
+        rebuild_search_matches();
+        kb_dirty();
+      }
+      break;
     }
-  } else if (row < 26) {
-    if (qlen < SEARCH_QUERY_MAX) {
-      s_search_query[qlen] = (char)('A' + row);
-      s_search_query[qlen + 1] = '\0';
+    case KbKeyDelete:
+      break; /* delete fires on touchdown and repeats while held */
+    case KbKeyDone:
+      kb_exit_search();
+      break;
+    default:
+      break;
+  }
+}
+
+static void kb_pick_result(int i) {
+  if (i < 0 || i >= s_search_match_count) return;
+  open_detail((int)s_search_matches[i]);
+}
+
+/* --- Drawing ---------------------------------------------------------- */
+
+static void kb_draw_key(GContext *ctx, GRect r, const char *label,
+                        bool pressed) {
+  graphics_context_set_fill_color(ctx, pressed ? GColorBlack : GColorWhite);
+  graphics_fill_rect(ctx, r, 4, GCornerNone);
+  graphics_context_set_text_color(ctx, pressed ? GColorWhite : GColorBlack);
+  bool word = strlen(label) > 1;
+  GFont f =
+      word ? fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD)
+           : fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  graphics_draw_text(ctx, label, f,
+                     GRect(r.origin.x, r.origin.y + (word ? 3 : 0), r.size.w,
+                           r.size.h),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter,
+                     NULL);
+}
+
+static void kb_key_label(KbKeyHit key, char *buf, size_t len) {
+  (void)len;
+  switch (key.kind) {
+    case KbKeyChar:
+      buf[0] = key.ch;
+      buf[1] = '\0';
+      break;
+    case KbKeySpace:
+      strcpy(buf, "space");
+      break;
+    case KbKeyDelete:
+      strcpy(buf, "del");
+      break;
+    case KbKeyDone:
+      strcpy(buf, "done");
+      break;
+    default:
+      buf[0] = '\0';
+      break;
+  }
+}
+
+/* Big preview of the key under the finger, drawn above it. */
+#define KB_PREVIEW_W 36
+#define KB_PREVIEW_H 40
+#define KB_PREVIEW_GAP 44
+
+static void kb_draw_preview(GContext *ctx, GRect b, GRect kr, KbKeyHit key) {
+  char label[2] = {key.ch, 0};
+  int key_cx = kr.origin.x + kr.size.w / 2;
+  int head_top = kr.origin.y - KB_PREVIEW_GAP - KB_PREVIEW_H;
+  if (head_top < 2) head_top = 2;
+  int head_bottom = head_top + KB_PREVIEW_H;
+  int head_x = key_cx - KB_PREVIEW_W / 2;
+  if (head_x > b.size.w - 2 - KB_PREVIEW_W) head_x = b.size.w - 2 - KB_PREVIEW_W;
+  if (head_x < 2) head_x = 2;
+  GRect head = GRect(head_x, head_top, KB_PREVIEW_W, KB_PREVIEW_H);
+  int tail_cx = key_cx;
+  if (tail_cx < head.origin.x + 8) tail_cx = head.origin.x + 8;
+  if (tail_cx > head.origin.x + KB_PREVIEW_W - 8) {
+    tail_cx = head.origin.x + KB_PREVIEW_W - 8;
+  }
+  GPoint tp[3] = {{tail_cx - 8, head_bottom - 2},
+                  {tail_cx + 8, head_bottom - 2},
+                  {tail_cx, head_bottom + 10}};
+  GPath tail = {.num_points = 3, .points = tp};
+
+  graphics_context_set_fill_color(ctx, GColorDarkGray);
+  graphics_fill_rect(ctx, grect_inset(head, (GEdgeInsets){-2, -2, -2, -2}), 8,
+                     GCornerNone);
+  graphics_context_set_stroke_color(ctx, GColorDarkGray);
+  gpath_draw_outline(ctx, &tail);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, head, 6, GCornerNone);
+  gpath_draw_filled(ctx, &tail);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, label, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
+                     GRect(head.origin.x, head.origin.y + 2, head.size.w,
+                           head.size.h - 6),
+                     GTextOverflowModeFill, GTextAlignmentCenter, NULL);
+}
+
+static void kb_format_more(char *buf, size_t len, int n) {
+  (void)len;
+  int t = 0;
+  char digits[4];
+  while (n > 0 && t < (int)sizeof(digits)) {
+    digits[t++] = (char)('0' + (n % 10));
+    n /= 10;
+  }
+  int i = 0;
+  buf[i++] = '+';
+  while (t > 0) buf[i++] = digits[--t];
+  strcpy(buf + i, " more");
+}
+
+static void kb_draw_results(GContext *ctx, GRect b) {
+  GFont f = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  if (!touch_service_is_enabled()) {
+    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_draw_text(ctx, "Touch is off - enable it in Settings", f,
+                       kb_result_rect(b, 0), GTextOverflowModeTrailingEllipsis,
+                       GTextAlignmentCenter, NULL);
+    return;
+  }
+  if (s_search_query[0] == '\0') {
+    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_draw_text(ctx, "Type to search", f, kb_result_rect(b, 0),
+                       GTextOverflowModeTrailingEllipsis,
+                       GTextAlignmentCenter, NULL);
+    return;
+  }
+  int n = kb_results_visible(b);
+  if (n == 0) {
+    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_draw_text(ctx, "No matches", f, kb_result_rect(b, 0),
+                       GTextOverflowModeTrailingEllipsis,
+                       GTextAlignmentCenter, NULL);
+    return;
+  }
+  for (int i = 0; i < n; i++) {
+    GRect r = kb_result_rect(b, i);
+    bool hl = s_kb_result_pressed == i;
+    if (hl) {
+      graphics_context_set_fill_color(ctx, GColorBlack);
+      graphics_fill_rect(ctx, r, 5, GCornerNone);
     }
+    graphics_context_set_text_color(ctx, hl ? GColorWhite : GColorBlack);
+    graphics_draw_text(ctx, s_recipe_names[s_search_matches[i]], f,
+                       GRect(r.origin.x + 6, r.origin.y + 2, r.size.w - 12,
+                             r.size.h),
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
+  }
+  /* "+N more" hint when results overflow the visible rows. */
+  if (s_search_match_count > n) {
+    GRect hr = kb_result_rect(b, n);
+    if (hr.origin.y + KB_RESULT_ROW_H <= kb_panel_rect(b).origin.y) {
+      char buf[16];
+      kb_format_more(buf, sizeof(buf), s_search_match_count - n);
+      graphics_context_set_text_color(ctx, GColorDarkGray);
+      graphics_draw_text(ctx, buf, fonts_get_system_font(FONT_KEY_GOTHIC_14),
+                         hr, GTextOverflowModeTrailingEllipsis,
+                         GTextAlignmentCenter, NULL);
+    }
+  }
+}
+
+static void kb_draw_bar(GContext *ctx, GRect b) {
+  GRect bar = kb_bar_rect(b);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, bar, bar.size.h / 2, GCornerNone);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_round_rect(ctx, bar, bar.size.h / 2 - 1);
+
+  /* Magnifier: circle + handle, drawn with primitives (no icon assets). */
+  int cx = bar.origin.x + 14, cy = bar.origin.y + bar.size.h / 2;
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_circle(ctx, GPoint(cx, cy - 1), 4);
+  graphics_draw_line(ctx, GPoint(cx + 3, cy + 2), GPoint(cx + 6, cy + 5));
+
+  GFont tf = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GRect tr = GRect(bar.origin.x + 24, bar.origin.y + 4, bar.size.w - 32,
+                   KB_BAR_H - 8);
+  if (s_search_query[0]) {
+    /* Keep the end (where you type) visible. */
+    const char *shown = s_search_query;
+    while (*shown &&
+           graphics_text_layout_get_content_size(
+               shown, tf, GRect(0, 0, 1000, 40), GTextOverflowModeFill,
+               GTextAlignmentLeft)
+               .w > tr.size.w - 4) {
+      shown++;
+    }
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, shown, tf, tr, GTextOverflowModeFill,
+                       GTextAlignmentLeft, NULL);
+    GSize ts = graphics_text_layout_get_content_size(shown, tf, tr,
+                                                     GTextOverflowModeFill,
+                                                     GTextAlignmentLeft);
+    graphics_context_set_fill_color(ctx, GColorBlack);
+    graphics_fill_rect(
+        ctx,
+        GRect(tr.origin.x + (int)ts.w + 1, bar.origin.y + 6, 2,
+              bar.size.h - 12),
+        0, GCornerNone);
   } else {
-    return;
+    graphics_context_set_text_color(ctx, GColorDarkGray);
+    graphics_draw_text(ctx, "Search recipes...",
+                       fonts_get_system_font(FONT_KEY_GOTHIC_18), tr,
+                       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                       NULL);
   }
-  update_search_bar();
+}
+
+static void kb_update(Layer *layer, GContext *ctx) {
+  GRect b = layer_get_bounds(layer);
+  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_fill_rect(ctx, b, 0, GCornerNone);
+
+  kb_draw_bar(ctx, b);
+  kb_draw_results(ctx, b);
+
+  GRect pr = kb_panel_rect(b);
+  graphics_context_set_fill_color(ctx, GColorLightGray);
+  graphics_fill_rect(ctx, pr, 0, GCornerNone);
+  char label[12];
+  for (int row = 0; row < KB_ROWS; row++) {
+    int count = kbgeom_row_key_count(row);
+    for (int i = 0; i < count; i++) {
+      KbKeyHit key = kbgeom_key_at(row, i);
+      bool pressed = s_kb_press_active && kb_hit_equal(key, s_kb_pressed);
+      kb_key_label(key, label, sizeof(label));
+      kb_draw_key(ctx, kb_key_rect(b, row, i), label, pressed);
+    }
+  }
+  if (s_kb_press_active && s_kb_pressed.kind == KbKeyChar) {
+    kb_draw_preview(ctx, b, kb_key_rect(b, s_kb_pressed.row, s_kb_pressed.index),
+                    s_kb_pressed);
+  }
+}
+
+/* --- Touch ------------------------------------------------------------- */
+
+static void kb_touch_cb(const TouchEvent *e, void *ctx) {
+  if (!s_search_layer) return;
+  GRect b = layer_get_bounds(s_search_layer);
+  GPoint p = GPoint(e->x, e->y);
+  bool in_keys = p.y >= kb_panel_rect(b).origin.y - 6;
+  KbKeyHit hit = in_keys ? kb_hit_test(b, p) : (KbKeyHit){KbKeyNone, 0, -1, -1};
+  switch (e->type) {
+    case TouchEvent_Touchdown:
+      kb_reset_press();
+      if (hit.kind != KbKeyNone) {
+        s_kb_press_active = true;
+        s_kb_pressed = hit;
+        if (hit.kind == KbKeyDelete) {
+          /* delete fires right away and repeats while held */
+          kb_delete();
+          s_kb_repeat_timer = app_timer_register(KB_DELETE_REPEAT_DELAY_MS,
+                                                 kb_repeat_cb, NULL);
+        }
+      } else {
+        s_kb_result_pressed = kb_result_at(b, p);
+      }
+      kb_dirty();
+      break;
+    case TouchEvent_PositionUpdate:
+      if (s_kb_press_active && s_kb_pressed.kind != KbKeyDelete &&
+          hit.kind != KbKeyNone && !kb_hit_equal(hit, s_kb_pressed)) {
+        /* slide to correct: the highlight follows the finger */
+        s_kb_pressed = hit;
+        kb_dirty();
+      } else if (!s_kb_press_active && s_kb_result_pressed >= 0) {
+        int i = kb_result_at(b, p);
+        if (i != s_kb_result_pressed) {
+          s_kb_result_pressed = i;
+          kb_dirty();
+        }
+      }
+      break;
+    case TouchEvent_Liftoff: {
+      bool was_key = s_kb_press_active;
+      KbKeyHit pressed = s_kb_pressed;
+      int result = s_kb_result_pressed;
+      kb_reset_press();
+      if (was_key && pressed.kind != KbKeyDelete) {
+        /* released off the keys: use the last key the finger was on */
+        kb_activate(hit.kind != KbKeyNone ? hit : pressed);
+      } else if (!was_key && result >= 0 && kb_result_at(b, p) == result) {
+        kb_pick_result(result);
+        return;
+      }
+      kb_dirty();
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+/* --- Buttons and window ------------------------------------------------- */
+
+static void kb_back_cb(ClickRecognizerRef rec, void *ctx) {
+  /* BACK = backspace while typing. With an empty query it leaves search
+   * and returns to the main menu. (The system owns BACK long-press -
+   * apps cannot override it - so leaving via BACK uses the empty-query
+   * path instead.) */
+  if (s_search_query[0]) {
+    kb_delete();
+  } else {
+    kb_exit_search();
+  }
+}
+static void kb_select_cb(ClickRecognizerRef rec, void *ctx) { kb_exit_search(); }
+static void kb_up_cb(ClickRecognizerRef rec, void *ctx) { kb_delete(); }
+static void kb_down_cb(ClickRecognizerRef rec, void *ctx) {
+  kb_activate((KbKeyHit){KbKeySpace, 0, 3, 1});
+}
+
+static void kb_click_config(void *context) {
+  /* BACK taps act as backspace; with an empty query they leave search. */
+  window_single_click_subscribe(BUTTON_ID_BACK, kb_back_cb);
+  window_single_click_subscribe(BUTTON_ID_SELECT, kb_select_cb);
+  window_single_repeating_click_subscribe(BUTTON_ID_UP, 150, kb_up_cb);
+  window_single_click_subscribe(BUTTON_ID_DOWN, kb_down_cb);
+}
+
+static void kb_window_load(Window *w) {
+  Layer *root = window_get_root_layer(w);
+  s_search_layer = layer_create(layer_get_bounds(root));
+  if (s_search_layer) {
+    layer_set_update_proc(s_search_layer, kb_update);
+    layer_add_child(root, s_search_layer);
+  }
+}
+
+static void kb_window_appear(Window *w) {
+  /* Swipes type on the keys; they don't navigate. */
+  app_touch_navigation_enable(false);
+  touch_service_subscribe(kb_touch_cb, NULL);
+}
+
+static void kb_window_disappear(Window *w) {
+  kb_reset_press();
+  touch_service_unsubscribe();
+  app_touch_navigation_enable(true);
+}
+
+static void kb_window_unload(Window *w) {
+  kb_cancel_repeat();
+  if (s_search_layer) {
+    layer_destroy(s_search_layer);
+    s_search_layer = NULL;
+  }
+}
+
+static void open_search(void) {
+  s_search_query[0] = '\0';
   rebuild_search_matches();
-  if (s_menu) {
-    menu_layer_reload_data(s_menu);
-    /* Keep the selection on the key that was just pressed. */
-    menu_layer_set_selected_index(s_menu,
-                                  (MenuIndex){.section = 1, .row = row},
-                                  MenuRowAlignCenter, false);
+  kb_reset_press();
+  if (!s_search_window) {
+    s_search_window = window_create();
+    if (!s_search_window) return;
+    window_set_click_config_provider(s_search_window, kb_click_config);
+    window_set_window_handlers(s_search_window, (WindowHandlers){
+                                                    .load = kb_window_load,
+                                                    .appear = kb_window_appear,
+                                                    .disappear =
+                                                        kb_window_disappear,
+                                                    .unload = kb_window_unload,
+                                                });
   }
+  window_stack_push(s_search_window, true);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1303,69 +1743,17 @@ static uint8_t top_item_at(uint16_t row, uint8_t *folder) {
   return TOP_SYNC;
 }
 
-static uint16_t menu_get_num_sections(MenuLayer *menu, void *data) {
-  (void)menu;
-  (void)data;
-  return s_search_mode ? 2 : 1;
-}
-
 static uint16_t menu_get_num_rows(MenuLayer *menu, uint16_t section_index,
                                   void *data) {
   (void)menu;
-  (void)data;
-  if (s_search_mode) {
-    if (section_index == 0) {
-      /* Results only after typing; one hint row otherwise. */
-      return s_search_match_count > 0 ? (uint16_t)s_search_match_count : 1;
-    }
-    return SEARCH_KEYS_COUNT;
-  }
-  return top_level_rows();
-}
-
-static int16_t menu_get_header_height(MenuLayer *menu, uint16_t section_index,
-                                      void *data) {
-  (void)menu;
-  (void)data;
-  /* Search: spacer under the pinned bar so the first result row never
-   * hides underneath it. Keyboard section: no header. Top level: none. */
-  if (s_search_mode && section_index == 0) return SEARCH_BAR_HEIGHT;
-  return 0;
-}
-
-static void menu_draw_header(GContext *ctx, const Layer *cell_layer,
-                             uint16_t section_index, void *data) {
-  /* The search bar is a pinned overlay; headers only reserve space. */
-  (void)ctx;
-  (void)cell_layer;
   (void)section_index;
   (void)data;
+  return top_level_rows();
 }
 
 static void menu_draw_row(GContext *ctx, const Layer *cell_layer,
                           MenuIndex *cell_index, void *data) {
-  uint16_t section = cell_index->section;
   uint16_t row = cell_index->row;
-
-  if (s_search_mode) {
-    if (section == 0) {
-      if (s_search_match_count == 0) {
-        menu_cell_basic_draw(ctx, cell_layer,
-                             s_search_query[0] ? "No matches"
-                                               : "Type to search",
-                             NULL, NULL);
-      } else {
-        menu_cell_basic_draw(ctx, cell_layer,
-                             s_recipe_names[s_search_matches[row]], NULL, NULL);
-      }
-      return;
-    }
-    if (section == 1 && row < SEARCH_KEYS_COUNT) {
-      menu_cell_basic_draw(ctx, cell_layer, k_search_keys[row], NULL, NULL);
-    }
-    return;
-  }
-
   uint8_t folder = 0;
   switch (top_item_at(row, &folder)) {
     case TOP_SEARCH:
@@ -1388,24 +1776,10 @@ static void menu_draw_row(GContext *ctx, const Layer *cell_layer,
 
 static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
                               void *data) {
-  uint16_t section = cell_index->section;
-  uint16_t row = cell_index->row;
-
-  if (s_search_mode) {
-    if (section == 0) {
-      if (s_search_match_count > 0 && row < (uint16_t)s_search_match_count) {
-        open_detail((int)s_search_matches[row]);
-      }
-    } else if (section == 1 && row < SEARCH_KEYS_COUNT) {
-      handle_search_key(row);
-    }
-    return;
-  }
-
   uint8_t folder = 0;
-  switch (top_item_at(row, &folder)) {
+  switch (top_item_at(cell_index->row, &folder)) {
     case TOP_SEARCH:
-      enter_search_mode();
+      open_search();
       break;
     case TOP_EMPTY:
       start_sync("Loading recipes...", false);
@@ -1419,15 +1793,6 @@ static void menu_select_click(MenuLayer *menu, MenuIndex *cell_index,
   }
 }
 
-static void menu_select_long_click(MenuLayer *menu, MenuIndex *cell_index,
-                                   void *data) {
-  /* Top level rows are folders/actions; recipes are favorited from
-   * inside a folder, search results, or the detail view. */
-  (void)menu;
-  (void)cell_index;
-  (void)data;
-}
-
 static void list_window_load(Window *window) {
   Layer *root = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(root);
@@ -1435,31 +1800,13 @@ static void list_window_load(Window *window) {
   s_menu = menu_layer_create(bounds);
   if (s_menu) {
     MenuLayerCallbacks callbacks = {
-        .get_num_sections = menu_get_num_sections,
         .get_num_rows = menu_get_num_rows,
-        .get_header_height = menu_get_header_height,
-        .draw_header = menu_draw_header,
         .draw_row = menu_draw_row,
         .select_click = menu_select_click,
-        .select_long_click = menu_select_long_click,
     };
     menu_layer_set_callbacks(s_menu, NULL, callbacks);
     menu_layer_set_click_config_onto_window(s_menu, window);
     layer_add_child(root, menu_layer_get_layer(s_menu));
-  }
-
-  /* Pinned search bar (search mode only): field-like white strip with
-   * the typed query, always visible above the scrolling menu. */
-  s_search_bar = text_layer_create(
-      GRect(6, 2, bounds.size.w - 12, SEARCH_BAR_HEIGHT - 4));
-  if (s_search_bar) {
-    text_layer_set_background_color(s_search_bar, GColorWhite);
-    text_layer_set_text_color(s_search_bar, GColorDarkGray);
-    text_layer_set_font(s_search_bar,
-                        fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD));
-    text_layer_set_text(s_search_bar, "Search recipes...");
-    layer_set_hidden(text_layer_get_layer(s_search_bar), true);
-    layer_add_child(root, text_layer_get_layer(s_search_bar));
   }
 
   /* Status toast, centered, hidden until needed. */
@@ -1476,10 +1823,6 @@ static void list_window_load(Window *window) {
 }
 
 static void list_window_unload(Window *window) {
-  if (s_search_bar) {
-    text_layer_destroy(s_search_bar);
-    s_search_bar = NULL;
-  }
   if (s_overlay) {
     text_layer_destroy(s_overlay);
     s_overlay = NULL;
@@ -1554,6 +1897,10 @@ static void prv_deinit(void) {
   }
   cancel_retry_timer();
   /* window_stack_pop() does not destroy windows; the app owns them. */
+  if (s_search_window) {
+    window_destroy(s_search_window); /* fires unload -> layer freed */
+    s_search_window = NULL;
+  }
   if (s_detail_window) {
     window_destroy(s_detail_window); /* fires unload -> layers freed */
     s_detail_window = NULL;
