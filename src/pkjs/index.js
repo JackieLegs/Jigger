@@ -23,12 +23,11 @@ var LS_PACK_KEY = 'jigg…k.v1';
 
 /*
  * URL of the hosted recipe import page (config/index.html from this
- * repository, served with GitHub Pages). Set this once the repository
- * is published, e.g. 'https://<owner>.github.io/<repo>/config/'.
+ * repository, served with GitHub Pages — see .github/workflows/pages.yml).
  * While it is empty the gear icon does nothing; the app keeps working
  * with the bundled library and the last saved pack.
  */
-var CONFIG_PAGE_URL = '';
+var CONFIG_PAGE_URL = 'https://jackielegs.github.io/Jigger/config/';
 
 function log(message) {
   console.log('Jigger: ' + message);
