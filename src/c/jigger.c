@@ -72,6 +72,7 @@
 #define STORE_CHUNK_SIZE 240u /* < PERSIST_DATA_MAX_LENGTH (256) */
 #define STORE_MAX_CHUNKS ((PACK_MAX_BYTES + STORE_CHUNK_SIZE - 1) / STORE_CHUNK_SIZE)
 #define KEY_THEME_DARK 100u /* theme flag; pack chunk keys use 0..37 */
+#define KEY_TEXT_LARGE 101u /* recipe text size (false = small/original) */
 
 /* ------------------------------------------------------------------ */
 /* Theme (dark/light)                                                  */
@@ -93,6 +94,32 @@ static bool theme_set(bool dark) {
   s_theme_dark = dark;
   persist_write_bool(KEY_THEME_DARK, dark);
   return true;
+}
+
+static bool s_text_large;
+
+static void text_size_load(void) {
+  s_text_large = persist_exists(KEY_TEXT_LARGE) &&
+                 persist_read_bool(KEY_TEXT_LARGE);
+}
+
+/* Returns true when the text size actually changed. */
+static bool text_size_set(bool large) {
+  if (s_text_large == large) return false;
+  s_text_large = large;
+  persist_write_bool(KEY_TEXT_LARGE, large);
+  return true;
+}
+
+/* Recipe text sizes. "Small" is the original recipe-screen size; "Large"
+ * steps both the header and the body up one font size. */
+static GFont detail_body_font(void) {
+  return fonts_get_system_font(s_text_large ? FONT_KEY_GOTHIC_24
+                                            : FONT_KEY_GOTHIC_18);
+}
+static GFont detail_header_font(void) {
+  return fonts_get_system_font(s_text_large ? FONT_KEY_GOTHIC_28_BOLD
+                                            : FONT_KEY_GOTHIC_24_BOLD);
 }
 
 static GColor th_bg(void)     { return s_theme_dark ? GColorBlack : GColorWhite; }
@@ -947,11 +974,15 @@ static void detail_apply_content(void) {
   text_layer_set_text_color(s_detail_header, th_fg());
   text_layer_set_text_color(s_detail_body, th_fg());
   if (s_detail_bg) layer_mark_dirty(s_detail_bg);
+  /* Re-apply the text size (it may have changed in Settings or via a
+   * double-tap while this window was hidden). */
+  text_layer_set_font(s_detail_header, detail_header_font());
+  text_layer_set_font(s_detail_body, detail_body_font());
   text_layer_set_text(s_detail_header, s_detail_name); /* static buffer */
 
   GRect bounds = layer_get_bounds(window_get_root_layer(s_detail_window));
   const int text_w = bounds.size.w - 16;
-  GFont body_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  GFont body_font = detail_body_font();
   /* Measure the wrapped height: constrain the width, leave the height
    * effectively unbounded (GSize fields are int16). */
   GSize content = graphics_text_layout_get_content_size_with_attributes(
@@ -1006,9 +1037,50 @@ static void detail_window_load(Window *window) {
   detail_apply_content();
 }
 
+/* Double-tap on an open recipe toggles the text size - a quick reading
+ * adjustment. It is observed passively (touchdown timestamps only), so a
+ * scroll (one touchdown + drag) never registers as a tap and the
+ * ScrollLayer keeps working as before. */
+static bool s_detail_pending_tap;
+static AppTimer *s_detail_tap_timer;
+
+static void detail_tap_timeout_cb(void *context) {
+  s_detail_pending_tap = false;
+  s_detail_tap_timer = NULL;
+}
+
+static void detail_touch_cb(const TouchEvent *e, void *context) {
+  if (e->type != TouchEvent_Touchdown) return;
+  if (s_detail_pending_tap) {
+    if (s_detail_tap_timer) {
+      app_timer_cancel(s_detail_tap_timer);
+      s_detail_tap_timer = NULL;
+    }
+    s_detail_pending_tap = false;
+    if (text_size_set(!s_text_large)) {
+      vibes_short_pulse();
+      detail_apply_content(); /* re-render at the new size */
+    }
+  } else {
+    s_detail_pending_tap = true;
+    s_detail_tap_timer = app_timer_register(400, detail_tap_timeout_cb, NULL);
+  }
+}
+
 static void detail_window_appear(Window *window) {
   /* Refresh for the recipe selected before this push; reset scrolling. */
   detail_apply_content();
+  s_detail_pending_tap = false;
+  touch_service_subscribe(detail_touch_cb, NULL);
+}
+
+static void detail_window_disappear(Window *window) {
+  touch_service_unsubscribe();
+  if (s_detail_tap_timer) {
+    app_timer_cancel(s_detail_tap_timer);
+    s_detail_tap_timer = NULL;
+  }
+  s_detail_pending_tap = false;
 }
 
 static void detail_window_unload(Window *window) {
@@ -1103,6 +1175,8 @@ static void open_detail(int recipe_ordinal) {
     window_set_window_handlers(s_detail_window, (WindowHandlers){
                                                     .load = detail_window_load,
                                                     .appear = detail_window_appear,
+                                                    .disappear =
+                                                        detail_window_disappear,
                                                     .unload = detail_window_unload,
                                                 });
   }
@@ -1816,61 +1890,68 @@ static void open_search(void) {
 static Window *s_settings_window;
 static Layer *s_settings_layer;
 
-#define SETTINGS_ROW_H 44
-#define SETTINGS_ROW_GAP 6
+#define SETTINGS_ROW_H 28
 
+/* The four option rows, top to bottom: Light, Dark, Small, Large. */
 static GRect settings_option_rect(GRect b, int i) {
-  int top = 44 + i * (SETTINGS_ROW_H + SETTINGS_ROW_GAP);
-  return GRect(8, top, b.size.w - 16, SETTINGS_ROW_H);
+  static const int tops[4] = {24, 56, 112, 144};
+  return GRect(8, tops[i], b.size.w - 16, SETTINGS_ROW_H);
 }
+
+/* Button focus: 0=Light 1=Dark 2=Small 3=Large */
+static int s_settings_cursor;
 
 static void settings_layer_update(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
   graphics_context_set_fill_color(ctx, th_bg());
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
-  graphics_context_set_text_color(ctx, th_fg());
-  graphics_draw_text(ctx, "Theme",
-                     fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                     GRect(8, 6, b.size.w - 16, 28),
+  GFont lbl_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  graphics_context_set_text_color(ctx, th_dim());
+  graphics_draw_text(ctx, "Theme", lbl_font, GRect(8, 4, b.size.w - 16, 18),
+                     GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
+                     NULL);
+  graphics_draw_text(ctx, "Text size", lbl_font,
+                     GRect(8, 92, b.size.w - 16, 18),
                      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
                      NULL);
 
-  const char *opts[2] = {"Light", "Dark"};
-  for (int i = 0; i < 2; i++) {
-    bool active = (i == 1) == s_theme_dark; /* row 1 = Dark */
+  static const char *labels[4] = {"Light", "Dark", "Small", "Large"};
+  GFont opt_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
+  for (int i = 0; i < 4; i++) {
+    bool active = (i == 0 && !s_theme_dark) || (i == 1 && s_theme_dark) ||
+                  (i == 2 && !s_text_large) || (i == 3 && s_text_large);
     GRect r = settings_option_rect(b, i);
     graphics_context_set_fill_color(ctx, active ? th_sel_bg() : th_panel());
     graphics_fill_rect(ctx, r, 6, GCornerNone);
     graphics_context_set_text_color(ctx, active ? th_sel_fg() : th_fg());
-    graphics_draw_text(ctx, opts[i],
-                       fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-                       GRect(r.origin.x + 10, r.origin.y + 8, r.size.w - 20,
-                             28),
+    graphics_draw_text(ctx, labels[i], opt_font,
+                       GRect(r.origin.x + 10, r.origin.y + 4, r.size.w - 20,
+                             20),
                        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft,
                        NULL);
-    if (active) {
-      /* simple check mark */
-      graphics_context_set_stroke_color(ctx, th_sel_fg());
-      graphics_draw_line(
-          ctx, GPoint(r.origin.x + r.size.w - 28, r.origin.y + 22),
-          GPoint(r.origin.x + r.size.w - 22, r.origin.y + 28));
-      graphics_draw_line(
-          ctx, GPoint(r.origin.x + r.size.w - 22, r.origin.y + 28),
-          GPoint(r.origin.x + r.size.w - 12, r.origin.y + 14));
+    if (i == s_settings_cursor) {
+      /* ring around the button-focused row */
+      graphics_context_set_stroke_color(ctx, active ? th_sel_fg() : th_fg());
+      graphics_draw_rect(ctx, grect_inset(r, (GEdgeInsets){2, 2, 2, 2}));
     }
   }
 
   graphics_context_set_text_color(ctx, th_dim());
-  graphics_draw_text(ctx, "Tap or press SELECT",
+  graphics_draw_text(ctx, "Tap or UP/DOWN + SELECT",
                      fonts_get_system_font(FONT_KEY_GOTHIC_14),
-                     GRect(8, b.size.h - 24, b.size.w - 16, 18),
+                     GRect(8, b.size.h - 22, b.size.w - 16, 16),
                      GTextOverflowModeTrailingEllipsis,
                      GTextAlignmentCenter, NULL);
 }
 
-static void settings_apply_theme(bool dark) {
-  if (theme_set(dark)) vibes_short_pulse();
+static void settings_apply_option(int i) {
+  bool changed = false;
+  if (i == 0) changed = theme_set(false);          /* Light */
+  else if (i == 1) changed = theme_set(true);      /* Dark */
+  else if (i == 2) changed = text_size_set(false); /* Small */
+  else if (i == 3) changed = text_size_set(true);  /* Large */
+  if (changed) vibes_short_pulse();
   if (s_settings_layer) layer_mark_dirty(s_settings_layer);
 }
 
@@ -1878,22 +1959,36 @@ static void settings_touch_cb(const TouchEvent *e, void *ctx) {
   if (!s_settings_layer || e->type != TouchEvent_Touchdown) return;
   GRect b = layer_get_bounds(s_settings_layer);
   GPoint p = GPoint(e->x, e->y);
-  for (int i = 0; i < 2; i++) {
+  for (int i = 0; i < 4; i++) {
     GRect r = settings_option_rect(b, i);
     if (grect_contains_point(&r, &p)) {
-      settings_apply_theme(i == 1);
+      s_settings_cursor = i;
+      settings_apply_option(i);
       return;
     }
   }
 }
 
-static void settings_toggle_cb(ClickRecognizerRef rec, void *ctx) {
-  settings_apply_theme(!s_theme_dark);
+static void settings_up_cb(ClickRecognizerRef rec, void *ctx) {
+  if (s_settings_cursor > 0) s_settings_cursor--;
+  if (s_settings_layer) layer_mark_dirty(s_settings_layer);
+}
+
+static void settings_down_cb(ClickRecognizerRef rec, void *ctx) {
+  if (s_settings_cursor < 3) s_settings_cursor++;
+  if (s_settings_layer) layer_mark_dirty(s_settings_layer);
+}
+
+static void settings_select_cb(ClickRecognizerRef rec, void *ctx) {
+  settings_apply_option(s_settings_cursor);
 }
 
 static void settings_click_config(void *context) {
-  /* SELECT toggles between the two themes; BACK pops (system default). */
-  window_single_click_subscribe(BUTTON_ID_SELECT, settings_toggle_cb);
+  /* UP/DOWN move the focus; SELECT applies the focused option. BACK pops
+   * (system default). */
+  window_single_click_subscribe(BUTTON_ID_UP, settings_up_cb);
+  window_single_click_subscribe(BUTTON_ID_DOWN, settings_down_cb);
+  window_single_click_subscribe(BUTTON_ID_SELECT, settings_select_cb);
 }
 
 static void settings_window_load(Window *w) {
@@ -1906,7 +2001,9 @@ static void settings_window_load(Window *w) {
 }
 
 static void settings_window_appear(Window *w) {
+  s_settings_cursor = s_theme_dark ? 1 : 0; /* start on the active theme */
   touch_service_subscribe(settings_touch_cb, NULL);
+  if (s_settings_layer) layer_mark_dirty(s_settings_layer);
 }
 
 static void settings_window_disappear(Window *w) {
@@ -2099,6 +2196,7 @@ static void prv_init(void) {
   app_touch_navigation_enable(true);
 
   theme_load();
+  text_size_load();
 
   if (storage_load()) {
     rebuild_menu_index();
@@ -2154,6 +2252,10 @@ static void prv_deinit(void) {
   if (s_detail_feedback_timer) {
     app_timer_cancel(s_detail_feedback_timer);
     s_detail_feedback_timer = NULL;
+  }
+  if (s_detail_tap_timer) {
+    app_timer_cancel(s_detail_tap_timer);
+    s_detail_tap_timer = NULL;
   }
   cancel_retry_timer();
   /* window_stack_pop() does not destroy windows; the app owns them. */

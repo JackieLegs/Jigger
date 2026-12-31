@@ -21,8 +21,9 @@ you can add your own through the hosted config page ("Recipe Studio").
   keyboard (slide-to-correct typing, delete repeat, preview bubble)
   filters by name or category; results appear only once you have
   searched. BACK acts as backspace and leaves search when empty
-- 🌗 **Dark or light theme**: Settings → Theme; every screen follows
-  the setting and it persists across restarts
+- 🌗 **Appearance settings**: Settings → Theme (dark/light) and Text
+  size (small/large); both apply across the app and persist across
+  restarts. Double-tap an open recipe to toggle its text size on the fly
 - 📖 Detail view: ingredients and numbered instructions
 - 📥 Import from the phone: bundled starter library + JSON recipe packs
   via a mobile-friendly config page
