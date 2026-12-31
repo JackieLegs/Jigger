@@ -112,34 +112,43 @@ packages into a scratch prefix and point `LD_LIBRARY_PATH` at them.
 
 ## Config page (Recipe Studio)
 
-`config/index.html` is a self-contained mobile page hosted with the
-repository (GitHub Pages from the repo root works out of the box: it
-loads `../src/pkjs/pack.js` for validation and `recipes.json` for the
-starter library). To activate it:
+`config/index.html` is a self-contained mobile page. It is published as
+a static site from the repository's **`gh-pages` branch** (no Actions
+involved — plain git hosting): the branch holds `config/` plus
+`src/pkjs/pack.js`, because the page loads `../src/pkjs/pack.js` so it
+shares one validation implementation with the phone.
 
-1. Enable GitHub Pages for the repository (root, `main` branch).
-2. Set `CONFIG_PAGE_URL` in `src/pkjs/index.js` to the hosted page URL,
-   e.g. `https://<owner>.github.io/<repo>/config/`.
-3. Rebuild and publish. Users then get a gear icon next to Jigger in
-   the Pebble app.
+To activate it (one-time, in the repo's web settings):
 
-Until `CONFIG_PAGE_URL` is set, the app still works: it syncs the
-bundled starter library and any pack saved previously.
+1. **Settings → Pages → Build and deployment → Source: Deploy from a
+   branch**, branch `gh-pages`, folder `/ (root)`.
+2. The site then lives at `https://jackielegs.github.io/Jigger/config/`
+   — which is exactly what `CONFIG_PAGE_URL` in `src/pkjs/index.js`
+   already points at.
 
-## Publishing (repebble store)
+Until Pages is enabled, the app still works: it syncs the bundled
+starter library and any pack saved previously; the gear icon simply
+has no page to open yet.
 
-Releases are built and attached to GitHub releases by
-`.github/workflows/build.yml` on `v*` tags. Store publication targets
-the Core Devices / repebble app store API (`appstore-api.repebble.com`)
-via `pebble publish` with GitHub Actions OIDC (`.github/workflows/publish.yml`).
+## Publishing (local workflow)
 
-> Note: Rebble's `apps.rebble.io` listings are a **different backend**;
-> this pipeline publishes to the repebble store only.
+Releases are cut **locally** with the local Pebble SDK — no CI:
 
-Before the first publish: bump `version` in `package.json`, create the
-tag, and make sure the store account/OIDC trust is set up (see the
-workflow comments). Every release needs a version the store has not
-seen before.
+```sh
+./tools/release.sh            # tests + build/jigger.pbw
+./tools/release.sh publish    # + publish to the repebble store
+```
+
+`pebble publish` targets the Core Devices / repebble app store API
+(`https://appstore-api.repebble.com`). Authenticate once with
+`pebble login` (prints a browser URL — complete it with your Pebble
+account). Every release needs a version the store has not seen before:
+bump `version` in `package.json`, commit, then `./tools/release.sh publish`.
+
+> This repository used to carry GitHub Actions workflows for CI
+> building/publishing; they were removed in favour of the local flow
+> above. Rebble listings (`apps.rebble.io` / `dev-portal.rebble.io`)
+> are a separate backend and are not targeted by `pebble publish`.
 
 ## Project layout
 
@@ -148,9 +157,8 @@ src/c/            watch app (C) — jigger.c UI/sync/storage, pack.c parser
 src/pkjs/         phone side (PebbleKit JS) — index.js, pack.js, recipes.js
 config/           hosted Recipe Studio page + starter library JSON
 tests/            host C tests + node tests
-tools/            test runner, packdump debug tool
+tools/            release.sh (local build/publish), run-c-tests.sh, packdump
 docs/             recipe format specification
-.github/workflows CI build/test/release + store publish
 ```
 
 ## License
